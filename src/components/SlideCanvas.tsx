@@ -665,6 +665,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             loop
             muted
             playsInline
+            disableRemotePlayback={isPublicDisplay}
             style={bgTransformStyle}
             className={`absolute inset-0 w-full h-full ${bgFitClass}`}
           />

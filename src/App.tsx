@@ -27,11 +27,18 @@ import {
   Presentation as PresentationIcon,
   Settings,
   Smartphone,
+  Sparkles,
   Wand2,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
+import {
+  CreateWithAIModal,
+  StudioGeneratedItem,
+  StudioPresentationSummary,
+  studioItemToSlideFields,
+} from './components/CreateWithAIModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   auth,
@@ -137,8 +144,8 @@ function getRouteFromLocation(): {
   const sessionParam = (params.get('session') || '').toUpperCase();
   const pinParam = params.get('pin') || '';
 
-  if (path.startsWith('/display')) {
-    const slug = path.replace(/^\/display\/?/, '').trim().toUpperCase();
+  if (path.startsWith('/display') || path.startsWith('/tv')) {
+    const slug = path.replace(/^\/(display|tv)\/?/, '').trim().toUpperCase();
     return {
       routeType: 'display',
       sessionParam: sessionParam || slug,
@@ -195,6 +202,7 @@ export default function App() {
   const [activeSession, setActiveSession] = useState<ProjectionSession | null>(null);
   const [activeSessionPin, setActiveSessionPin] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [showCreateWithAIModal, setShowCreateWithAIModal] = useState(false);
 
   // Listen to browser navigation
   useEffect(() => {
@@ -1143,6 +1151,163 @@ export default function App() {
     }
   };
 
+  const handleAddStudioItems = async (payload: {
+    items: StudioGeneratedItem[];
+    summary: StudioPresentationSummary | null;
+    updatePresentationOutline: boolean;
+    createNewPresentationTitle?: string;
+  }) => {
+    if (!user || payload.items.length === 0) return;
+
+    let targetId = selectedPresentationId;
+    let createdNew = false;
+    if (!targetId) {
+      targetId = await handleCreatePresentation('sermon');
+      createdNew = true;
+    }
+    if (!targetId) return;
+
+    const startOrder = createdNew
+      ? 1
+      : targetId === selectedPresentationId
+      ? slides.length
+      : 0;
+
+    const batch = writeBatch(db);
+    const createdSlides: Slide[] = [];
+    const existingUrls = new Set(mediaItems.map((m) => m.downloadUrl));
+    let savedImagesCount = 0;
+
+    payload.items.forEach((item, idx) => {
+      const { template, fields } = studioItemToSlideFields(item);
+      const slideId = generateSafeId('sld');
+      const order = Math.min(200, startOrder + idx);
+
+      const safeMediaUrl =
+        fields.mediaUrl && fields.mediaUrl.length <= 2000 ? fields.mediaUrl : '';
+      const safeBgUrl =
+        fields.backgroundImageUrl && fields.backgroundImageUrl.length <= 2000
+          ? fields.backgroundImageUrl
+          : '';
+
+      const newSlideDoc: Record<string, unknown> = {
+        id: slideId,
+        presentationId: targetId,
+        ownerId: user.uid,
+        order,
+        template,
+        title: (fields.title || '').slice(0, 300),
+        subtitle: (fields.subtitle || '').slice(0, 400),
+        body: (fields.body || '').slice(0, 4000),
+        scriptureRef: (fields.scriptureRef || '').slice(0, 200),
+        scriptureText: (fields.scriptureText || '').slice(0, 3000),
+        mediaUrl: safeMediaUrl,
+        mediaType: safeMediaUrl ? fields.mediaType || 'image' : 'none',
+        backgroundImageUrl: safeBgUrl,
+        backgroundColor: fields.backgroundColor || '#0B0D11',
+        textColor: fields.textColor || '#F8FAFC',
+        fontFamily: fields.fontFamily || 'sans',
+        fontSize: fields.fontSize || 'md',
+        transition: fields.transition || 'fade',
+        autoPlayVideo: false,
+        textPosition:
+          fields.textPosition ||
+          (template === 'explanatory_text'
+            ? 'middle-left'
+            : template === 'fullscreen_photo'
+            ? 'bottom-left'
+            : 'center'),
+        textOffsetX: 0,
+        textOffsetY: 0,
+        design: fields.design || {},
+        speakerCabin: fields.speakerCabin || {},
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      batch.set(doc(db, 'presentations', targetId!, 'slides', slideId), newSlideDoc);
+      createdSlides.push(newSlideDoc as unknown as Slide);
+
+      const generatedUrl = item.imageUrl?.trim() || '';
+      if (
+        generatedUrl &&
+        generatedUrl.length <= 2000 &&
+        !existingUrls.has(generatedUrl)
+      ) {
+        existingUrls.add(generatedUrl);
+        savedImagesCount += 1;
+        const mediaId = generateSafeId('med');
+        batch.set(doc(db, 'mediaItems', mediaId), {
+          id: mediaId,
+          ownerId: user.uid,
+          name: (item.title || 'Imagen IA').slice(0, 200),
+          category: 'Imágenes IA',
+          mediaType: 'image',
+          downloadUrl: generatedUrl,
+          source: 'ai',
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+
+    const presPatch: Record<string, unknown> = {
+      slideCount: Math.min(100, startOrder + payload.items.length),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (createdNew) {
+      const nextTitle = (
+        payload.createNewPresentationTitle ||
+        payload.summary?.presentationTitle ||
+        'Presentación creada con IA'
+      )
+        .trim()
+        .slice(0, 200);
+      if (nextTitle) presPatch.title = nextTitle;
+    }
+
+    if (payload.updatePresentationOutline && payload.summary) {
+      if (payload.summary.centralTheme?.trim()) {
+        presPatch.centralTheme = payload.summary.centralTheme.trim().slice(0, 300);
+      }
+      if (payload.summary.mainScripture?.trim()) {
+        presPatch.mainScripture = payload.summary.mainScripture.trim().slice(0, 300);
+      }
+      if (payload.summary.objective?.trim()) {
+        presPatch.objective = payload.summary.objective.trim().slice(0, 1500);
+      }
+      if (payload.summary.introduction?.trim()) {
+        presPatch.introduction = payload.summary.introduction.trim().slice(0, 10000);
+      }
+      if (payload.summary.development?.trim()) {
+        presPatch.development = payload.summary.development.trim().slice(0, 30000);
+      }
+      if (payload.summary.conclusion?.trim()) {
+        presPatch.conclusion = payload.summary.conclusion.trim().slice(0, 10000);
+      }
+    }
+
+    batch.update(doc(db, 'presentations', targetId), presPatch);
+
+    try {
+      await batch.commit();
+      if (targetId === selectedPresentationId && !createdNew) {
+        await syncLiveSessionSlides([...slides, ...createdSlides]);
+      }
+      setSelectedPresentationId(targetId);
+      setActiveModule('editor');
+      const count = payload.items.length;
+      showNotice(
+        count === 1
+          ? `1 diapositiva IA agregada a tu presentación${savedImagesCount ? ' y guardada en tu biblioteca' : ''}.`
+          : `${count} diapositivas IA agregadas a tu presentación${savedImagesCount ? ` (${savedImagesCount} imágenes guardadas)` : ''}.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `presentations/${targetId}/slides`);
+      throw err;
+    }
+  };
+
   // Route 1: Dedicated Clean Public Display (/display)
   if (routeState.routeType === 'display') {
     return (
@@ -1348,6 +1513,14 @@ export default function App() {
             </div>
             <button
               type="button"
+              onClick={() => setShowCreateWithAIModal(true)}
+              className="min-h-[38px] px-3.5 sm:px-4 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/50 text-[#E5C158] text-xs font-bold tracking-wide flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>CREAR CON IA</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 if (activePresentation) {
                   handleStartProjection(activePresentation.id);
@@ -1355,7 +1528,7 @@ export default function App() {
                   setActiveModule('projection');
                 }
               }}
-              className="min-h-[38px] px-4 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#0B0D11] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[38px] px-4 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#0B0D11] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Monitor className="w-3.5 h-3.5" />
               <span>Proyectar</span>
@@ -1656,6 +1829,14 @@ export default function App() {
           })}
         </nav>
       )}
+
+      <CreateWithAIModal
+        open={showCreateWithAIModal}
+        onClose={() => setShowCreateWithAIModal(false)}
+        activePresentation={activePresentation}
+        defaultBibleTranslation={userProfile?.defaultTranslation || 'RV1960'}
+        onAddStudioItems={handleAddStudioItems}
+      />
     </div>
   );
 }

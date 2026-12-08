@@ -678,6 +678,143 @@ Para cada propuesta incluye: título corto, escena visual recomendada, momento d
     }
   });
 
+  app.post('/api/gemini/create-presentation-studio', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'La clave GEMINI_API_KEY no está configurada en el servidor. Configúrala en Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { title, context, scriptureRef, scriptureText, slideCount, visualStyle } = req.body as {
+      title?: string;
+      context?: string;
+      scriptureRef?: string;
+      scriptureText?: string;
+      slideCount?: number;
+      visualStyle?: string;
+    };
+
+    const cleanTitle = (title || '').trim();
+    const cleanContext = (context || '').trim();
+    const cleanScriptureRef = (scriptureRef || '').trim();
+    const cleanScriptureText = (scriptureText || '').trim();
+
+    if (!cleanTitle && !cleanContext && !cleanScriptureRef) {
+      res.status(400).json({
+        error: 'Ingresa al menos un título, un contexto o un versículo bíblico para crear el contenido.',
+      });
+      return;
+    }
+
+    const count = Math.max(3, Math.min(8, Number(slideCount) || 6));
+
+    try {
+      const prompt = `Diseña un paquete completo y profesional para una prédica/conferencia en Púlpito Digital con exactamente ${count} diapositivas visuales 16:9.
+
+DATOS DEL PREDICADOR:
+- Título: ${cleanTitle || 'Sugerir título impactante y reverente'}
+- Versículo o pasaje bíblico base: ${cleanScriptureRef || 'A criterio bíblico verificado'}
+${cleanScriptureText ? `- Texto bíblico proporcionado por el predicador: "${cleanScriptureText}"` : ''}
+- Contexto, enfoque y audiencia: ${cleanContext || 'Congregación general, enfoque claro, bíblico y aplicable a la vida diaria'}
+- Estilo visual preferido: ${visualStyle || 'cinematic'}
+
+INSTRUCCIONES IMPORTANTES:
+1. Incluye una secuencia equilibrada que cubra:
+   - Portada principal (category: "portada", template: "conference_title", placement: "background")
+   - Versículo bíblico clave (category: "versiculo", template: "bible_verse", placement: "background")
+   - Textos importantes / verdades centrales (category: "texto_importante", template: "impact_quote" o "explanatory_text")
+   - Contexto bíblico e histórico (category: "contexto_biblico", template: "image_with_text", placement: "media")
+   - Ejemplos concretos y reales de la vida diaria (familia, trabajo, decisiones cotidianas) (category: "ejemplo_vida_diaria", template: "image_with_text", placement: "media")
+   - Llamado final o conclusión práctica (category: "llamado", template: "conclusion", placement: "background")
+2. En cada elemento:
+   - "importantText": frase o puntos breves y claros ideales para proyectar en pantalla 16:9 (máximo 2-3 líneas).
+   - "biblicalContext": explicación histórica, cultural y bíblica profunda para la guía privada del predicador.
+   - "dailyLifeExample": ejemplo concreto, cercano y moderno de la vida diaria que ilustra esa verdad.
+   - "rememberPhrase": una frase memorable para decir en voz alta desde el púlpito.
+   - "imagePrompt": descripción fotográfica/artística profesional y muy visual en inglés para generar una imagen 16:9 de alta calidad SIN ningún texto, letras, números ni marcas de agua.
+3. Si el predicador proporcionó texto bíblico, úsalo exactamente. Nunca inventes citas bíblicas falsas.`;
+
+      const response = await generateWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction: SERMON_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              presentationTitle: { type: Type.STRING },
+              centralTheme: { type: Type.STRING },
+              mainScripture: { type: Type.STRING },
+              objective: { type: Type.STRING },
+              introduction: { type: Type.STRING },
+              development: { type: Type.STRING },
+              conclusion: { type: Type.STRING },
+              items: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    category: {
+                      type: Type.STRING,
+                      description: 'portada | versiculo | texto_importante | contexto_biblico | ejemplo_vida_diaria | llamado',
+                    },
+                    template: {
+                      type: Type.STRING,
+                      description: 'conference_title | bible_verse | image_with_text | impact_quote | explanatory_text | conclusion',
+                    },
+                    placement: {
+                      type: Type.STRING,
+                      description: 'background | media',
+                    },
+                    title: { type: Type.STRING },
+                    subtitle: { type: Type.STRING },
+                    importantText: { type: Type.STRING },
+                    scriptureRef: { type: Type.STRING },
+                    scriptureText: { type: Type.STRING },
+                    biblicalContext: { type: Type.STRING },
+                    dailyLifeExample: { type: Type.STRING },
+                    rememberPhrase: { type: Type.STRING },
+                    imagePrompt: { type: Type.STRING },
+                  },
+                  required: [
+                    'category',
+                    'template',
+                    'placement',
+                    'title',
+                    'importantText',
+                    'biblicalContext',
+                    'dailyLifeExample',
+                    'imagePrompt',
+                  ],
+                },
+              },
+            },
+            required: ['presentationTitle', 'centralTheme', 'introduction', 'development', 'conclusion', 'items'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim() || '{}');
+      res.json({ result: parsed });
+    } catch (err) {
+      console.error('Gemini Presentation Studio Error:', err);
+      const rawMsg = err instanceof Error ? err.message : 'Error al generar el contenido con Gemini.';
+      let status = 500;
+      let friendly = rawMsg;
+      if (rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE')) {
+        status = 503;
+        friendly = 'El servicio de inteligencia artificial tiene alta demanda temporal. Intenta de nuevo en unos segundos.';
+      } else if (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')) {
+        status = 429;
+        friendly = 'Se alcanzó el límite temporal de solicitudes de Gemini. Intenta nuevamente en unos segundos.';
+      }
+      res.status(status).json({ error: friendly });
+    }
+  });
+
   // Spanish Bible chapter & search endpoints (RV1960, NTV, LBLA)
   const ALLOWED_BIBLE_TRANSLATIONS = new Set(['RV1960', 'NTV', 'LBLA']);
   const bibleChapterCache = new Map<string, { verse: number; text: string }[]>();
@@ -784,6 +921,242 @@ Para cada propuesta incluye: título corto, escena visual recomendada, momento d
     } catch {
       res.json({ results: [] });
     }
+  });
+
+  // Real-time Smart TV Wi-Fi Discovery & Pairing Hub
+  interface RegisteredTvDevice {
+    tvId: string;
+    pairCode: string;
+    name: string;
+    brand: string;
+    resolution: string;
+    sessionId: string | null;
+    presentationTitle: string;
+    status: 'waiting' | 'connected';
+    ipGroup: string;
+    lastSeen: number;
+    createdAt: number;
+  }
+
+  const tvRegistry = new Map<string, RegisteredTvDevice>();
+  const TV_TTL_MS = 30_000;
+
+  const pruneStaleTvs = () => {
+    const now = Date.now();
+    for (const [key, device] of tvRegistry.entries()) {
+      if (now - device.lastSeen > TV_TTL_MS) {
+        tvRegistry.delete(key);
+      }
+    }
+  };
+
+  const getClientIpGroup = (req: express.Request): string => {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const raw = forwarded || req.socket.remoteAddress || '';
+    const cleaned = raw.replace(/^::ffff:/, '');
+    const parts = cleaned.split('.');
+    return parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}` : cleaned.slice(0, 24);
+  };
+
+  const detectTvBrandFromUa = (ua: string): { brand: string; label: string } => {
+    const lower = ua.toLowerCase();
+    if (lower.includes('tizen') || lower.includes('smart-tv') || lower.includes('samsung')) {
+      return { brand: 'Samsung Tizen', label: 'Samsung Smart TV' };
+    }
+    if (lower.includes('web0s') || lower.includes('webos') || lower.includes('netcast') || lower.includes('lg ')) {
+      return { brand: 'LG webOS', label: 'LG Smart TV' };
+    }
+    if (lower.includes('aft') || lower.includes('silk') || lower.includes('firetv')) {
+      return { brand: 'Amazon Fire TV', label: 'Fire TV' };
+    }
+    if (lower.includes('roku')) {
+      return { brand: 'Roku TV', label: 'Roku Smart TV' };
+    }
+    if (lower.includes('hisense') || lower.includes('vidaa')) {
+      return { brand: 'Hisense VIDAA', label: 'Hisense Smart TV' };
+    }
+    if (lower.includes('bravia') || lower.includes('sony')) {
+      return { brand: 'Sony Bravia', label: 'Sony Smart TV' };
+    }
+    if (lower.includes('philips') || lower.includes('tcl') || lower.includes('android tv') || lower.includes('googletv') || lower.includes('crkey')) {
+      return { brand: 'Android TV / Google TV', label: 'Google TV / Android TV' };
+    }
+    if (lower.includes('appletv')) {
+      return { brand: 'Apple TV', label: 'Apple TV' };
+    }
+    if (lower.includes('xbox')) {
+      return { brand: 'Xbox', label: 'Xbox TV' };
+    }
+    if (lower.includes('ipad') || lower.includes('iphone')) {
+      return { brand: 'Apple AirPlay', label: 'Pantalla Apple' };
+    }
+    if (lower.includes('android')) {
+      return { brand: 'Android', label: 'Pantalla Android / TV' };
+    }
+    if (lower.includes('macintosh') || lower.includes('mac os')) {
+      return { brand: 'macOS', label: 'Pantalla Mac / Proyector' };
+    }
+    if (lower.includes('windows')) {
+      return { brand: 'Windows', label: 'Pantalla Windows / HDMI' };
+    }
+    return { brand: 'Smart TV Web', label: 'Televisor / Proyector Wi-Fi' };
+  };
+
+  const generateUniquePairCode = (): string => {
+    const existingCodes = new Set(Array.from(tvRegistry.values()).map((d) => d.pairCode));
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const code = String(Math.floor(1000 + Math.random() * 9000));
+      if (!existingCodes.has(code)) return code;
+    }
+    return String(Math.floor(1000 + Math.random() * 9000));
+  };
+
+  app.post('/api/tv/announce', (req, res) => {
+    pruneStaleTvs();
+    const body = (req.body || {}) as {
+      tvId?: string;
+      name?: string;
+      resolution?: string;
+      sessionId?: string | null;
+    };
+    const ua = String(req.headers['user-agent'] || '');
+    const detected = detectTvBrandFromUa(ua);
+    const rawId = typeof body.tvId === 'string' ? body.tvId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) : '';
+    const tvId = rawId || `tv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const now = Date.now();
+    const existing = tvRegistry.get(tvId);
+
+    const safeName =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 60)
+        : existing?.name || detected.label;
+    const safeResolution =
+      typeof body.resolution === 'string' && /^\d{3,4}x\d{3,4}$/.test(body.resolution.trim())
+        ? body.resolution.trim()
+        : existing?.resolution || '1920x1080';
+
+    const incomingSession =
+      typeof body.sessionId === 'string' && body.sessionId.trim()
+        ? body.sessionId.trim().toUpperCase().slice(0, 24)
+        : null;
+
+    const effectiveSessionId = existing?.sessionId ?? incomingSession;
+    const device: RegisteredTvDevice = {
+      tvId,
+      pairCode: existing?.pairCode || generateUniquePairCode(),
+      name: safeName,
+      brand: existing?.brand || detected.brand,
+      resolution: safeResolution,
+      sessionId: effectiveSessionId,
+      presentationTitle: existing?.presentationTitle || '',
+      status: effectiveSessionId ? 'connected' : 'waiting',
+      ipGroup: getClientIpGroup(req),
+      lastSeen: now,
+      createdAt: existing?.createdAt || now,
+    };
+
+    tvRegistry.set(tvId, device);
+    res.json({
+      tvId: device.tvId,
+      pairCode: device.pairCode,
+      name: device.name,
+      brand: device.brand,
+      resolution: device.resolution,
+      sessionId: device.sessionId,
+      presentationTitle: device.presentationTitle,
+      status: device.status,
+    });
+  });
+
+  app.get('/api/tv/devices', (req, res) => {
+    pruneStaleTvs();
+    const callerIpGroup = getClientIpGroup(req);
+    const now = Date.now();
+    const devices = Array.from(tvRegistry.values())
+      .sort((a, b) => b.lastSeen - a.lastSeen)
+      .map((d) => ({
+        tvId: d.tvId,
+        pairCode: d.pairCode,
+        name: d.name,
+        brand: d.brand,
+        resolution: d.resolution,
+        sessionId: d.sessionId,
+        presentationTitle: d.presentationTitle,
+        status: d.status,
+        sameNetwork: Boolean(callerIpGroup && d.ipGroup && callerIpGroup === d.ipGroup),
+        lastSeenMsAgo: Math.max(0, now - d.lastSeen),
+      }));
+    res.json({ devices });
+  });
+
+  app.post('/api/tv/pair', (req, res) => {
+    pruneStaleTvs();
+    const body = (req.body || {}) as {
+      tvId?: string;
+      pairCode?: string;
+      sessionId?: string;
+      presentationTitle?: string;
+    };
+    const cleanSession = String(body.sessionId || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 24);
+    if (!cleanSession) {
+      res.status(400).json({ error: 'Debes iniciar una sesión de proyección primero.' });
+      return;
+    }
+
+    let target: RegisteredTvDevice | undefined;
+    if (body.tvId) {
+      target = tvRegistry.get(String(body.tvId));
+    }
+    if (!target && body.pairCode) {
+      const normalizedCode = String(body.pairCode).replace(/\D/g, '').slice(0, 6);
+      target = Array.from(tvRegistry.values()).find((d) => d.pairCode === normalizedCode);
+    }
+
+    if (!target) {
+      res.status(404).json({
+        error:
+          'No se encontró un televisor activo con ese código. Abre la dirección /tv en el navegador del televisor y vuelve a intentar.',
+      });
+      return;
+    }
+
+    target.sessionId = cleanSession;
+    target.presentationTitle = String(body.presentationTitle || '').trim().slice(0, 140);
+    target.status = 'connected';
+    target.lastSeen = Date.now();
+    tvRegistry.set(target.tvId, target);
+
+    res.json({
+      ok: true,
+      tv: {
+        tvId: target.tvId,
+        pairCode: target.pairCode,
+        name: target.name,
+        brand: target.brand,
+        resolution: target.resolution,
+        sessionId: target.sessionId,
+        status: target.status,
+      },
+    });
+  });
+
+  app.post('/api/tv/unpair', (req, res) => {
+    pruneStaleTvs();
+    const body = (req.body || {}) as { tvId?: string };
+    const tvId = String(body.tvId || '');
+    const target = tvRegistry.get(tvId);
+    if (target) {
+      target.sessionId = null;
+      target.presentationTitle = '';
+      target.status = 'waiting';
+      target.lastSeen = Date.now();
+      tvRegistry.set(tvId, target);
+    }
+    res.json({ ok: true });
   });
 
   if (!isProduction) {

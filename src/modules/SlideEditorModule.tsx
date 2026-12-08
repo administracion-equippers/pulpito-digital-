@@ -1134,11 +1134,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
   const mediaIsVideo = Boolean(
     draft && draft.mediaType === 'video' && !isLikelyImageUrl(draft.mediaUrl)
   );
-  const isLiveThisPresentation =
-    activeSession &&
-    activeSession.status === 'active' &&
-    activeSession.presentationId === presentation.id;
-
   const activeLayerLocked =
     layerFocus === 'background'
       ? Boolean(design.lockBg)
@@ -1156,104 +1151,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Compact Studio Control Bar */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 bg-[#12161E] border border-white/10 rounded-2xl px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          <select
-            value={presentation.id}
-            onChange={(e) => onSelectPresentation(e.target.value)}
-            aria-label="Seleccionar presentación"
-            className="h-10 px-3 py-0 rounded-xl bg-[#0B0D11] border border-white/15 text-sm font-semibold text-white max-w-xs sm:max-w-sm truncate focus:outline-none focus:border-[#D4AF37]"
-          >
-            {presentations.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-          <span className="text-xs font-mono-ui text-slate-400 whitespace-nowrap tabular-nums">
-            {sortedSlides.length} diapositivas · 16:9 · {dirty ? 'Guardando...' : 'Sincronizado'}
-          </span>
-          {isLiveThisPresentation && (
-            <span className="text-xs font-mono-ui text-emerald-300 flex items-center gap-1 whitespace-nowrap">
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Proyectando en vivo · {activeSession?.id}</span>
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Undo / Redo + Grid */}
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={undoStack.length === 0}
-            title="Deshacer cambio"
-            className="min-h-[38px] px-2.5 rounded-xl bg-[#0B0D11] border border-white/10 text-xs text-slate-200 hover:border-white/25 disabled:opacity-35 flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Deshacer</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={redoStack.length === 0}
-            title="Rehacer cambio"
-            className="min-h-[38px] px-2.5 rounded-xl bg-[#0B0D11] border border-white/10 text-xs text-slate-200 hover:border-white/25 disabled:opacity-35 flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Rehacer</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowGrid((v) => !v)}
-            title="Mostrar u ocultar cuadrícula de alineación"
-            className={`min-h-[38px] px-2.5 rounded-xl border text-xs flex items-center gap-1 whitespace-nowrap shrink-0 ${
-              showGrid
-                ? 'bg-[#D4AF37]/20 border-[#D4AF37] text-[#E5C158]'
-                : 'bg-[#0B0D11] border-white/10 text-slate-300 hover:text-white'
-            }`}
-          >
-            <Grid className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Cuadrícula</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowTemplateModal(true)}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#E5C158] whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Nueva diapositiva</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowQuickBibleModal(true)}
-            className="min-h-[38px] px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#D4AF37]" />
-            <span>Versículo</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFullscreenPreview(true)}
-            disabled={!draft}
-            className="min-h-[38px] px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Previsualizar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartProjection(presentation.id)}
-            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>Proyectar</span>
-          </button>
-        </div>
-      </div>
-
       {/* Compact Horizontal Filmstrip of Slides */}
       <div className="bg-[#12161E] border border-white/10 rounded-2xl px-3 py-2.5 flex items-center gap-2 overflow-x-auto">
         {sortedSlides.length === 0 ? (

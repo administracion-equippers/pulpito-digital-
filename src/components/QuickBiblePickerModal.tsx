@@ -14,6 +14,8 @@ interface QuickBiblePickerModalProps {
   open: boolean;
   hasActiveSlide: boolean;
   initialQuery?: string;
+  defaultTranslation?: string;
+  primaryActionLabel?: string;
   onClose: () => void;
   onInsertIntoCurrentSlide: (payload: {
     reference: string;
@@ -37,12 +39,20 @@ export const QuickBiblePickerModal: React.FC<QuickBiblePickerModalProps> = ({
   open,
   hasActiveSlide,
   initialQuery,
+  defaultTranslation,
+  primaryActionLabel,
   onClose,
   onInsertIntoCurrentSlide,
   onCreateVerseSlide,
   onOpenFullBibleLibrary,
 }) => {
-  const [translation, setTranslation] = useState<'RV1960' | 'RVR1909' | 'NTV' | 'LBLA'>('RV1960');
+  const initialTrans: 'RV1960' | 'RVR1909' | 'NTV' | 'LBLA' =
+    defaultTranslation === 'RVR1909' ||
+    defaultTranslation === 'NTV' ||
+    defaultTranslation === 'LBLA'
+      ? defaultTranslation
+      : 'RV1960';
+  const [translation, setTranslation] = useState<'RV1960' | 'RVR1909' | 'NTV' | 'LBLA'>(initialTrans);
   const [selectedBook, setSelectedBook] = useState('Lucas');
   const [selectedChapter, setSelectedChapter] = useState(2);
   const [selectedVerses, setSelectedVerses] = useState<number[]>([49]);
@@ -470,7 +480,7 @@ export const QuickBiblePickerModal: React.FC<QuickBiblePickerModalProps> = ({
               className="min-h-[42px] px-4 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#0B0D11] text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              <span>Crear diapositiva de versículo</span>
+              <span>{primaryActionLabel || 'Crear diapositiva de versículo'}</span>
             </button>
           </div>
         </div>
