@@ -1,0 +1,6 @@
+{
+  "name": "Púlpito Digital",
+  "description": "Plataforma integral para predicadores, conferencistas y maestros bíblicos con editor de presentaciones 16:9, biblioteca bíblica y multimedia, asistente IA y proyección sincronizada con control remoto QR.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

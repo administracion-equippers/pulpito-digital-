@@ -1,0 +1,485 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'defaultTranslation', 'preferredTheme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'defaultTranslation', 'preferredTheme', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.defaultTranslation is string && data.defaultTranslation.size() >= 1 && data.defaultTranslation.size() <= 40
+        && data.preferredTheme is string && data.preferredTheme.size() >= 1 && data.preferredTheme.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPresentation(data, presentationId) {
+      return data.keys().hasAll(['id', 'ownerId', 'kind', 'title', 'slideCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'kind', 'title', 'centralTheme', 'date', 'description',
+          'mainScripture', 'objective', 'introduction', 'development', 'conclusion',
+          'privateNotes', 'slideCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == presentationId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.kind in ['sermon', 'conference']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('centralTheme' in data) || (data.centralTheme is string && data.centralTheme.size() <= 300))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 40))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('mainScripture' in data) || (data.mainScripture is string && data.mainScripture.size() <= 300))
+        && (!('objective' in data) || (data.objective is string && data.objective.size() <= 1500))
+        && (!('introduction' in data) || (data.introduction is string && data.introduction.size() <= 10000))
+        && (!('development' in data) || (data.development is string && data.development.size() <= 30000))
+        && (!('conclusion' in data) || (data.conclusion is string && data.conclusion.size() <= 10000))
+        && (!('privateNotes' in data) || (data.privateNotes is string && data.privateNotes.size() <= 20000))
+        && data.slideCount is int && data.slideCount >= 0 && data.slideCount <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSlide(data, presentationId, slideId) {
+      return data.keys().hasAll([
+          'id', 'presentationId', 'ownerId', 'order', 'template',
+          'mediaType', 'fontSize', 'transition', 'autoPlayVideo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'presentationId', 'ownerId', 'order', 'template', 'title', 'subtitle',
+          'body', 'scriptureRef', 'scriptureText', 'mediaUrl', 'mediaType',
+          'backgroundImageUrl', 'backgroundColor', 'textColor', 'fontFamily',
+          'fontSize', 'transition', 'autoPlayVideo', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == slideId && isValidId(data.id)
+        && data.presentationId is string && data.presentationId == presentationId && isValidId(data.presentationId)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.order is int && data.order >= 0 && data.order <= 200
+        && data.template in [
+          'bible_verse', 'impact_quote', 'conference_title', 'fullscreen_photo',
+          'fullscreen_video', 'explanatory_text', 'congregation_question',
+          'image_with_text', 'conclusion'
+        ]
+        && (!('title' in data) || (data.title is string && data.title.size() <= 300))
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 400))
+        && (!('body' in data) || (data.body is string && data.body.size() <= 4000))
+        && (!('scriptureRef' in data) || (data.scriptureRef is string && data.scriptureRef.size() <= 200))
+        && (!('scriptureText' in data) || (data.scriptureText is string && data.scriptureText.size() <= 3000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2000))
+        && data.mediaType in ['none', 'image', 'video']
+        && (!('backgroundImageUrl' in data) || (data.backgroundImageUrl is string && data.backgroundImageUrl.size() <= 2000))
+        && (!('backgroundColor' in data) || (data.backgroundColor is string && data.backgroundColor.size() <= 40))
+        && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 40))
+        && (!('fontFamily' in data) || (data.fontFamily is string && data.fontFamily.size() <= 60))
+        && data.fontSize in ['sm', 'md', 'lg', 'xl']
+        && data.transition in ['fade', 'slide', 'zoom', 'none']
+        && data.autoPlayVideo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaFolder(data, folderId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'category', 'createdAt'])
+        && data.id is string && data.id == folderId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('category' in data) || (data.category is string && data.category.size() <= 60))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMediaItem(data, mediaId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'category', 'mediaType', 'downloadUrl', 'source', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'folderId', 'name', 'category', 'mediaType',
+          'storagePath', 'downloadUrl', 'mimeType', 'sizeBytes', 'source', 'createdAt'
+        ])
+        && data.id is string && data.id == mediaId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && (!('folderId' in data) || (data.folderId is string && data.folderId.size() <= 128))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.mediaType in ['image', 'video']
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
+        && data.downloadUrl is string && data.downloadUrl.size() >= 1 && data.downloadUrl.size() <= 2000
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100))
+        && (!('sizeBytes' in data) || (data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288000))
+        && data.source in ['upload', 'ai', 'url', 'library']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBibleFavorite(data, favoriteId) {
+      return data.keys().hasAll(['id', 'ownerId', 'translation', 'book', 'chapter', 'verseRange', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'translation', 'book', 'chapter', 'verseRange', 'text', 'note', 'createdAt'])
+        && data.id is string && data.id == favoriteId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.translation is string && data.translation.size() >= 1 && data.translation.size() <= 60
+        && data.book is string && data.book.size() >= 1 && data.book.size() <= 80
+        && data.chapter is int && data.chapter >= 1 && data.chapter <= 150
+        && data.verseRange is string && data.verseRange.size() >= 1 && data.verseRange.size() <= 40
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBibleCustomVerse(data, verseId) {
+      return data.keys().hasAll(['id', 'ownerId', 'translationName', 'book', 'chapter', 'verse', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'translationName', 'book', 'chapter', 'verse', 'text', 'createdAt'])
+        && data.id is string && data.id == verseId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.translationName is string && data.translationName.size() >= 1 && data.translationName.size() <= 80
+        && data.book is string && data.book.size() >= 1 && data.book.size() <= 80
+        && data.chapter is int && data.chapter >= 1 && data.chapter <= 150
+        && data.verse is int && data.verse >= 1 && data.verse <= 200
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 3000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProjectionSession(data, sessionId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'presentationId', 'presentationTitle',
+          'status', 'currentSlideIndex', 'totalSlides', 'slidesSummary',
+          'isBlackScreen', 'isPlaying', 'videoCommand', 'videoCommandSeq',
+          'videoVolume', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'presentationId', 'presentationTitle',
+          'status', 'currentSlideIndex', 'totalSlides', 'slidesSummary',
+          'isBlackScreen', 'isPlaying', 'videoCommand', 'videoCommandSeq',
+          'videoVolume', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == sessionId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.presentationId is string && isValidId(data.presentationId)
+        && data.presentationTitle is string && data.presentationTitle.size() >= 1 && data.presentationTitle.size() <= 200
+        && data.status in ['active', 'ended']
+        && data.currentSlideIndex is int && data.currentSlideIndex >= 0 && data.currentSlideIndex <= 100
+        && data.totalSlides is int && data.totalSlides >= 0 && data.totalSlides <= 100
+        && data.slidesSummary is list && data.slidesSummary.size() <= 100
+        && (data.slidesSummary.size() == 0 || data.slidesSummary[0] is map)
+        && data.isBlackScreen is bool
+        && data.isPlaying is bool
+        && data.videoCommand in ['none', 'play', 'pause', 'restart', 'stop']
+        && data.videoCommandSeq is int && data.videoCommandSeq >= 0
+        && (data.videoVolume is number || data.videoVolume is int) && data.videoVolume >= 0 && data.videoVolume <= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSessionRemoteAuth(data) {
+      return data.keys().hasAll(['ownerId', 'pin', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'pin', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.pin is string && data.pin.size() >= 4 && data.pin.size() <= 16 && data.pin.matches('^[0-9A-Z]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSessionController(data, controllerUid) {
+      return data.keys().hasAll(['uid', 'pinAttempt', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'pinAttempt', 'joinedAt'])
+        && data.uid is string && data.uid == controllerUid && data.uid == request.auth.uid
+        && data.pinAttempt is string && data.pinAttempt.size() >= 4 && data.pinAttempt.size() <= 16 && data.pinAttempt.matches('^[0-9A-Z]+$')
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidSessionPrivateState(data) {
+      return data.keys().hasAll(['ownerId', 'notes', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'notes', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.notes is string && data.notes.size() <= 20000
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    // Users (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'defaultTranslation', 'preferredTheme', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Presentations (Sermons & Conferences)
+    match /presentations/{presentationId} {
+      allow get: if isValidId(presentationId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(presentationId)
+        && isValidPresentation(incoming(), presentationId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(presentationId)
+        && isValidPresentation(incoming(), presentationId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kind', 'title', 'centralTheme', 'date', 'description', 'mainScripture',
+          'objective', 'introduction', 'development', 'conclusion', 'privateNotes',
+          'slideCount', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(presentationId)
+        && existing().ownerId == request.auth.uid;
+
+      // Slides subcollection (Master Gate checks parent presentation ownership on single-doc ops; list enforces ownerId filter)
+      match /slides/{slideId} {
+        allow get: if isValidId(presentationId) && isValidId(slideId) && isSignedIn()
+          && exists(/databases/$(database)/documents/presentations/$(presentationId))
+          && get(/databases/$(database)/documents/presentations/$(presentationId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(presentationId) && isSignedIn()
+          && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(presentationId)
+          && isValidId(slideId)
+          && isValidSlide(incoming(), presentationId, slideId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/presentations/$(presentationId))
+          && get(/databases/$(database)/documents/presentations/$(presentationId)).data.ownerId == request.auth.uid;
+        allow update: if isVerified()
+          && isValidId(presentationId)
+          && isValidId(slideId)
+          && isValidSlide(incoming(), presentationId, slideId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().presentationId == existing().presentationId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/presentations/$(presentationId)).data.ownerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'order', 'template', 'title', 'subtitle', 'body', 'scriptureRef',
+            'scriptureText', 'mediaUrl', 'mediaType', 'backgroundImageUrl',
+            'backgroundColor', 'textColor', 'fontFamily', 'fontSize',
+            'transition', 'autoPlayVideo', 'updatedAt'
+          ]);
+        allow delete: if isVerified()
+          && isValidId(presentationId)
+          && isValidId(slideId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/presentations/$(presentationId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    // Media Folders
+    match /mediaFolders/{folderId} {
+      allow get: if isValidId(folderId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(folderId)
+        && isValidMediaFolder(incoming(), folderId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(folderId)
+        && isValidMediaFolder(incoming(), folderId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category']);
+      allow delete: if isVerified() && isValidId(folderId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Media Items
+    match /mediaItems/{mediaId} {
+      allow get: if isValidId(mediaId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(mediaId)
+        && isValidMediaItem(incoming(), mediaId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(mediaId)
+        && isValidMediaItem(incoming(), mediaId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'name', 'category']);
+      allow delete: if isVerified() && isValidId(mediaId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Bible Favorites
+    match /bibleFavorites/{favoriteId} {
+      allow get: if isValidId(favoriteId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(favoriteId)
+        && isValidBibleFavorite(incoming(), favoriteId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(favoriteId)
+        && isValidBibleFavorite(incoming(), favoriteId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['note']);
+      allow delete: if isVerified() && isValidId(favoriteId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Custom Bible Verses
+    match /bibleCustomVerses/{verseId} {
+      allow get: if isValidId(verseId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(verseId)
+        && isValidBibleCustomVerse(incoming(), verseId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(verseId)
+        && isValidBibleCustomVerse(incoming(), verseId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['text']);
+      allow delete: if isVerified() && isValidId(verseId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Projection Sessions (Real-Time Display & Remote Control Sync)
+    match /projectionSessions/{sessionId} {
+      // Exact-ID get allows the clean public /display screen on a Smart TV or secondary browser without exposing PII, PIN, or private notes.
+      allow get: if isValidId(sessionId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(sessionId)
+        && isValidProjectionSession(incoming(), sessionId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/presentations/$(incoming().presentationId))
+        && get(/databases/$(database)/documents/presentations/$(incoming().presentationId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(sessionId)
+        && isValidProjectionSession(incoming(), sessionId)
+        && existing().status == 'active'
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().presentationId == existing().presentationId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Owner or paired controller updates playback/slide state for THIS session only
+          (
+            (existing().ownerId == request.auth.uid || exists(/databases/$(database)/documents/projectionSessions/$(sessionId)/controllers/$(request.auth.uid)))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentSlideIndex', 'isBlackScreen', 'isPlaying',
+              'videoCommand', 'videoCommandSeq', 'videoVolume', 'status', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Owner updates slide deck summary while live
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['slidesSummary', 'totalSlides', 'currentSlideIndex', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+
+      // Secret PIN subcollection (owner-only read/write, never exposed to public display)
+      match /remoteAuth/{docId} {
+        allow get, list: if isValidId(sessionId) && isValidId(docId) && isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(docId)
+          && isValidSessionRemoteAuth(incoming())
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/projectionSessions/$(sessionId));
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(sessionId) && isValidId(docId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Paired Remote Controllers (requires matching PIN from QR code)
+      match /controllers/{controllerUid} {
+        allow get: if isValidId(sessionId) && isValidId(controllerUid) && isSignedIn()
+          && (request.auth.uid == controllerUid || get(/databases/$(database)/documents/projectionSessions/$(sessionId)).data.ownerId == request.auth.uid);
+        allow list: if isValidId(sessionId) && isSignedIn()
+          && get(/databases/$(database)/documents/projectionSessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(controllerUid)
+          && isValidSessionController(incoming(), controllerUid)
+          && incoming().joinedAt == request.time
+          && exists(/databases/$(database)/documents/projectionSessions/$(sessionId))
+          && get(/databases/$(database)/documents/projectionSessions/$(sessionId)).data.status == 'active'
+          && incoming().pinAttempt == get(/databases/$(database)/documents/projectionSessions/$(sessionId)/remoteAuth/pin).data.pin;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(sessionId) && isValidId(controllerUid)
+          && (request.auth.uid == controllerUid || get(/databases/$(database)/documents/projectionSessions/$(sessionId)).data.ownerId == request.auth.uid);
+      }
+
+      // Private preacher notes for the session: NEVER readable by public /display
+      match /privateState/{docId} {
+        allow get, list: if isValidId(sessionId) && isValidId(docId) && isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(docId)
+          && isValidSessionPrivateState(incoming())
+          && incoming().ownerId == request.auth.uid
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/projectionSessions/$(sessionId));
+        allow update: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(docId)
+          && isValidSessionPrivateState(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(sessionId) && isValidId(docId) && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

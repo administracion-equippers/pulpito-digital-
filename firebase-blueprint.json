@@ -1,0 +1,270 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile and preferences for an authenticated preacher or speaker.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "defaultTranslation": { "type": "string", "maxLength": 40 },
+        "preferredTheme": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "defaultTranslation", "preferredTheme", "createdAt", "updatedAt"]
+    },
+    "Presentation": {
+      "title": "Presentation",
+      "description": "Sermon or conference message with theological structure and private preacher notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["sermon", "conference"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "centralTheme": { "type": "string", "maxLength": 300 },
+        "date": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "mainScripture": { "type": "string", "maxLength": 300 },
+        "objective": { "type": "string", "maxLength": 1500 },
+        "introduction": { "type": "string", "maxLength": 10000 },
+        "development": { "type": "string", "maxLength": 30000 },
+        "conclusion": { "type": "string", "maxLength": 10000 },
+        "privateNotes": { "type": "string", "maxLength": 20000 },
+        "slideCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "kind", "title", "slideCount", "createdAt", "updatedAt"]
+    },
+    "Slide": {
+      "title": "Slide",
+      "description": "Individual 16:9 presentation slide belonging to a presentation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "presentationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "order": { "type": "integer" },
+        "template": {
+          "type": "string",
+          "enum": [
+            "bible_verse",
+            "impact_quote",
+            "conference_title",
+            "fullscreen_photo",
+            "fullscreen_video",
+            "explanatory_text",
+            "congregation_question",
+            "image_with_text",
+            "conclusion"
+          ]
+        },
+        "title": { "type": "string", "maxLength": 300 },
+        "subtitle": { "type": "string", "maxLength": 400 },
+        "body": { "type": "string", "maxLength": 4000 },
+        "scriptureRef": { "type": "string", "maxLength": 200 },
+        "scriptureText": { "type": "string", "maxLength": 3000 },
+        "mediaUrl": { "type": "string", "maxLength": 2000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "backgroundImageUrl": { "type": "string", "maxLength": 2000 },
+        "backgroundColor": { "type": "string", "maxLength": 40 },
+        "textColor": { "type": "string", "maxLength": 40 },
+        "fontFamily": { "type": "string", "maxLength": 60 },
+        "fontSize": { "type": "string", "enum": ["sm", "md", "lg", "xl"] },
+        "transition": { "type": "string", "enum": ["fade", "slide", "zoom", "none"] },
+        "autoPlayVideo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "presentationId", "ownerId", "order", "template", "mediaType", "fontSize", "transition", "autoPlayVideo", "createdAt", "updatedAt"]
+    },
+    "MediaFolder": {
+      "title": "MediaFolder",
+      "description": "Folder for organizing multimedia resources.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "createdAt"]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "Metadata and Firebase Storage reference for an image or video asset.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 60 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "sizeBytes": { "type": "integer" },
+        "source": { "type": "string", "enum": ["upload", "ai", "url", "library"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "category", "mediaType", "downloadUrl", "source", "createdAt"]
+    },
+    "BibleFavorite": {
+      "title": "BibleFavorite",
+      "description": "Bookmarked scripture reference saved by the preacher.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "translation": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "book": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "chapter": { "type": "integer" },
+        "verseRange": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "translation", "book", "chapter", "verseRange", "text", "createdAt"]
+    },
+    "BibleCustomVerse": {
+      "title": "BibleCustomVerse",
+      "description": "User-entered verse text for authorized Bible translations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "translationName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "book": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "chapter": { "type": "integer" },
+        "verse": { "type": "integer" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "translationName", "book", "chapter", "verse", "text", "createdAt"]
+    },
+    "ProjectionSession": {
+      "title": "ProjectionSession",
+      "description": "Real-time live projection state synchronized between remote control and public display.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "presentationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "presentationTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "currentSlideIndex": { "type": "integer" },
+        "totalSlides": { "type": "integer" },
+        "slidesSummary": { "type": "array" },
+        "isBlackScreen": { "type": "boolean" },
+        "isPlaying": { "type": "boolean" },
+        "videoCommand": { "type": "string", "enum": ["none", "play", "pause", "restart", "stop"] },
+        "videoCommandSeq": { "type": "integer" },
+        "videoVolume": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "presentationId",
+        "presentationTitle",
+        "status",
+        "currentSlideIndex",
+        "totalSlides",
+        "slidesSummary",
+        "isBlackScreen",
+        "isPlaying",
+        "videoCommand",
+        "videoCommandSeq",
+        "videoVolume",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SessionRemoteAuth": {
+      "title": "SessionRemoteAuth",
+      "description": "Secret PIN required to pair a remote controller to a projection session.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pin": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[0-9A-Z]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "pin", "createdAt"]
+    },
+    "SessionController": {
+      "title": "SessionController",
+      "description": "Authorized remote controller scoped exclusively to a single projection session.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pinAttempt": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[0-9A-Z]+$" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "pinAttempt", "joinedAt"]
+    },
+    "SessionPrivateState": {
+      "title": "SessionPrivateState",
+      "description": "Private preacher notes for an active projection session, strictly isolated from public display.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 20000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "notes", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and workspace preferences."
+    },
+    "/presentations/{presentationId}": {
+      "schema": { "$ref": "#/entities/Presentation" },
+      "description": "Preacher sermons and conference presentations."
+    },
+    "/presentations/{presentationId}/slides/{slideId}": {
+      "schema": { "$ref": "#/entities/Slide" },
+      "description": "Ordered 16:9 slides inside a presentation."
+    },
+    "/mediaFolders/{folderId}": {
+      "schema": { "$ref": "#/entities/MediaFolder" },
+      "description": "Media organization folders."
+    },
+    "/mediaItems/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaItem" },
+      "description": "References and metadata for uploaded multimedia resources."
+    },
+    "/bibleFavorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/BibleFavorite" },
+      "description": "Saved scripture verses and bookmarks."
+    },
+    "/bibleCustomVerses/{verseId}": {
+      "schema": { "$ref": "#/entities/BibleCustomVerse" },
+      "description": "User-imported verses for additional Bible translations."
+    },
+    "/projectionSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ProjectionSession" },
+      "description": "Real-time projection session state for display and remote control synchronization."
+    },
+    "/projectionSessions/{sessionId}/remoteAuth/{docId}": {
+      "schema": { "$ref": "#/entities/SessionRemoteAuth" },
+      "description": "Owner-only secret pairing PIN for remote control pairing."
+    },
+    "/projectionSessions/{sessionId}/controllers/{controllerUid}": {
+      "schema": { "$ref": "#/entities/SessionController" },
+      "description": "Verified remote controllers paired to this specific session."
+    },
+    "/projectionSessions/{sessionId}/privateState/{docId}": {
+      "schema": { "$ref": "#/entities/SessionPrivateState" },
+      "description": "Preacher-only notes for a live projection session."
+    }
+  }
+}
