@@ -76,9 +76,21 @@ export const BIBLE_BOOKS: BibleBookMeta[] = [
 ];
 
 export const BIBLE_TRANSLATIONS = [
+  { id: 'RV1960', name: 'Reina-Valera 1960 (RV1960)', isPublicDomain: false },
   { id: 'RVR1909', name: 'Reina-Valera 1909 (Dominio Público)', isPublicDomain: true },
+  { id: 'NTV', name: 'Nueva Traducción Viviente (NTV)', isPublicDomain: false },
+  { id: 'LBLA', name: 'La Biblia de las Américas (LBLA)', isPublicDomain: false },
   { id: 'PERSONAL', name: 'Traducción Personal / Autorizada (Manual)', isPublicDomain: false },
 ];
+
+export function getBibleBookNumber(bookName: string): number {
+  const idx = BIBLE_BOOKS.findIndex((b) => b.name === bookName);
+  return idx >= 0 ? idx + 1 : 19;
+}
+
+export function getBibleBookNameByNumber(bookNumber: number): string {
+  return BIBLE_BOOKS[bookNumber - 1]?.name || 'Salmos';
+}
 
 // Public Domain Reina-Valera 1909 core preaching chapters & key passages.
 // Chapters not included here explicitly invite manual entry or import so no verses are ever fabricated.
@@ -170,6 +182,22 @@ export const RVR1909_CHAPTERS: Record<string, Record<number, Record<number, stri
       18: 'Y llegando Jesús, les habló, diciendo: Toda potestad me es dada en el cielo y en la tierra.',
       19: 'Por tanto, id, y doctrinad á todos los Gentiles, bautizándolos en el nombre del Padre, y del Hijo, y del Espíritu Santo:',
       20: 'Enseñándoles que guarden todas las cosas que os he mandado: y he aquí, yo estoy con vosotros todos los días, hasta el fin del mundo. Amén.',
+    },
+  },
+  Lucas: {
+    2: {
+      41: 'É iban sus padres todos los años á Jerusalem en la fiesta de la Pascua.',
+      42: 'Y cuando fué de doce años, subieron ellos á Jerusalem conforme á la costumbre de la fiesta.',
+      43: 'Y acabados los días, volviendo ellos, quedóse el niño Jesús en Jerusalem, sin saberlo José y su madre.',
+      44: 'Y pensando que estaba en la compañía, anduvieron camino de un día; y le buscaban entre los parientes y entre los conocidos;',
+      45: 'Mas como no le hallasen, volvieron á Jerusalem en busca suya.',
+      46: 'Y aconteció que tres días después le hallaron en el templo, sentado en medio de los doctores, oyéndoles y preguntándoles.',
+      47: 'Y todos los que le oían, estaban atónitos de su entendimiento y respuestas.',
+      48: 'Y cuando le vieron, se maravillaron; y díjole su madre: Hijo, ¿por qué nos has hecho así? He aquí, tu padre y yo te hemos buscado con dolor.',
+      49: 'Entonces él les dice: ¿Qué hay? ¿por qué me buscabais? ¿No sabíais que en los negocios de mi Padre me conviene estar?',
+      50: 'Mas ellos no entendieron las palabras que les habló.',
+      51: 'Y descendió con ellos, y vino á Nazaret, y estaba sujeto á ellos. Y su madre guardaba todas estas cosas en su corazón.',
+      52: 'Y Jesús crecía en sabiduría, y en edad, y en gracia para con Dios y los hombres.',
     },
   },
   Juan: {
@@ -327,4 +355,53 @@ export function searchBibleVerses(
   }
 
   return results.slice(0, 40);
+}
+
+const normalizeBookText = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+export interface ParsedBibleRef {
+  book: string;
+  chapter: number;
+  verses: number[];
+}
+
+export function parseBibleReference(input: string): ParsedBibleRef | null {
+  const cleaned = input
+    .trim()
+    .replace(/^(rvr?\s*1909|rvr?\s*1960|rv|ntv|lbla|nvi)\b[\s:.-]*/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const match = cleaned.match(/^([1-3]?\s*[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ\s]+?)\s+(\d{1,3})(?:[:.\s]+(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?)?$/);
+  if (!match) return null;
+
+  const rawBook = normalizeBookText(match[1]);
+  const bookMeta = BIBLE_BOOKS.find((b) => {
+    const norm = normalizeBookText(b.name);
+    return norm === rawBook || norm.startsWith(rawBook) || rawBook.startsWith(norm);
+  });
+  if (!bookMeta) return null;
+
+  const chapter = Math.max(1, Math.min(bookMeta.chapters, Number(match[2]) || 1));
+  const startVerse = match[3] ? Number(match[3]) : null;
+  const endVerse = match[4] ? Number(match[4]) : null;
+
+  const verses: number[] = [];
+  if (startVerse && startVerse >= 1 && startVerse <= 200) {
+    const end = endVerse && endVerse >= startVerse && endVerse <= 200 ? endVerse : startVerse;
+    for (let v = startVerse; v <= Math.min(end, startVerse + 30); v++) {
+      verses.push(v);
+    }
+  }
+
+  return {
+    book: bookMeta.name,
+    chapter,
+    verses,
+  };
 }

@@ -28,60 +28,102 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-const DAILY_IMAGE_LIMIT = 20;
+const MONTHLY_BUDGET_CLP = 50000;
+const ESTIMATED_COST_CLP_STANDARD = 40;
+const ESTIMATED_COST_CLP_HD = 80;
 
-interface DailyImageQuota {
-  dailyLimit: number;
-  usedToday: number;
-  remainingToday: number;
-  date: string;
+interface MonthlyImageBudget {
+  month: string;
+  monthlyBudgetClp: number;
+  estimatedSpentClp: number;
+  remainingBudgetClp: number;
+  imagesCount: number;
+  estimatedMaxImagesRemaining: number;
+  unitCostStandardClp: number;
+  unitCostHdClp: number;
 }
 
-function getDailyImageQuota(mediaStorageDir: string): DailyImageQuota {
-  const today = new Date().toISOString().slice(0, 10);
-  const quotaPath = path.join(mediaStorageDir, 'daily-image-quota.json');
-  let usedToday = 0;
+function getMonthlyImageBudget(mediaStorageDir: string): MonthlyImageBudget {
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const budgetPath = path.join(mediaStorageDir, 'monthly-image-budget.json');
+  let imagesCount = 0;
+  let estimatedSpentClp = 0;
 
   try {
-    if (fs.existsSync(quotaPath)) {
-      const parsed = JSON.parse(fs.readFileSync(quotaPath, 'utf8')) as {
-        date?: string;
-        count?: number;
+    if (fs.existsSync(budgetPath)) {
+      const parsed = JSON.parse(fs.readFileSync(budgetPath, 'utf8')) as {
+        month?: string;
+        imagesCount?: number;
+        estimatedSpentClp?: number;
       };
-      if (parsed.date === today && typeof parsed.count === 'number' && parsed.count >= 0) {
-        usedToday = parsed.count;
+      if (parsed.month === currentMonth) {
+        if (typeof parsed.imagesCount === 'number' && parsed.imagesCount >= 0) {
+          imagesCount = parsed.imagesCount;
+        }
+        if (typeof parsed.estimatedSpentClp === 'number' && parsed.estimatedSpentClp >= 0) {
+          estimatedSpentClp = parsed.estimatedSpentClp;
+        }
       }
     }
   } catch {
-    usedToday = 0;
+    imagesCount = 0;
+    estimatedSpentClp = 0;
   }
 
+  const remainingBudgetClp = Math.max(0, MONTHLY_BUDGET_CLP - estimatedSpentClp);
   return {
-    dailyLimit: DAILY_IMAGE_LIMIT,
-    usedToday,
-    remainingToday: Math.max(0, DAILY_IMAGE_LIMIT - usedToday),
-    date: today,
+    month: currentMonth,
+    monthlyBudgetClp: MONTHLY_BUDGET_CLP,
+    estimatedSpentClp,
+    remainingBudgetClp,
+    imagesCount,
+    estimatedMaxImagesRemaining: Math.floor(remainingBudgetClp / ESTIMATED_COST_CLP_STANDARD),
+    unitCostStandardClp: ESTIMATED_COST_CLP_STANDARD,
+    unitCostHdClp: ESTIMATED_COST_CLP_HD,
   };
 }
 
-function incrementDailyImageQuota(mediaStorageDir: string): DailyImageQuota {
-  const current = getDailyImageQuota(mediaStorageDir);
-  const nextUsed = current.usedToday + 1;
-  const quotaPath = path.join(mediaStorageDir, 'daily-image-quota.json');
+function incrementMonthlyImageBudget(
+  mediaStorageDir: string,
+  modelUsed: string
+): MonthlyImageBudget {
+  const current = getMonthlyImageBudget(mediaStorageDir);
+  const unitCost =
+    modelUsed === 'gemini-nano-banana-2.1'
+      ? ESTIMATED_COST_CLP_HD
+      : ESTIMATED_COST_CLP_STANDARD;
+  const nextCount = current.imagesCount + 1;
+  const nextSpent = current.estimatedSpentClp + unitCost;
+  const budgetPath = path.join(mediaStorageDir, 'monthly-image-budget.json');
+
   try {
     fs.writeFileSync(
-      quotaPath,
-      JSON.stringify({ date: current.date, count: nextUsed }, null, 2),
+      budgetPath,
+      JSON.stringify(
+        {
+          month: current.month,
+          imagesCount: nextCount,
+          estimatedSpentClp: nextSpent,
+        },
+        null,
+        2
+      ),
       'utf8'
     );
   } catch (err) {
-    console.warn('Could not persist daily image quota:', err);
+    console.warn('Could not persist monthly image budget:', err);
   }
+
+  const remainingBudgetClp = Math.max(0, MONTHLY_BUDGET_CLP - nextSpent);
   return {
-    dailyLimit: DAILY_IMAGE_LIMIT,
-    usedToday: nextUsed,
-    remainingToday: Math.max(0, DAILY_IMAGE_LIMIT - nextUsed),
-    date: current.date,
+    month: current.month,
+    monthlyBudgetClp: MONTHLY_BUDGET_CLP,
+    estimatedSpentClp: nextSpent,
+    remainingBudgetClp,
+    imagesCount: nextCount,
+    estimatedMaxImagesRemaining: Math.floor(remainingBudgetClp / ESTIMATED_COST_CLP_STANDARD),
+    unitCostStandardClp: ESTIMATED_COST_CLP_STANDARD,
+    unitCostHdClp: ESTIMATED_COST_CLP_HD,
   };
 }
 
@@ -136,7 +178,7 @@ async function startServer() {
 
   app.get('/api/gemini/image-quota', (_req, res) => {
     res.json({
-      ...getDailyImageQuota(mediaStorageDir),
+      ...getMonthlyImageBudget(mediaStorageDir),
       defaultModel: 'gemini-3.1-flash-lite-image',
       lowCostMode: true,
     });
@@ -212,11 +254,11 @@ async function startServer() {
       return;
     }
 
-    const currentQuota = getDailyImageQuota(mediaStorageDir);
-    if (currentQuota.remainingToday <= 0) {
+    const currentBudget = getMonthlyImageBudget(mediaStorageDir);
+    if (currentBudget.remainingBudgetClp < ESTIMATED_COST_CLP_STANDARD) {
       res.status(429).json({
-        error: `Alcanzaste el límite diario de ${DAILY_IMAGE_LIMIT} imágenes configurado para mantener costos bajos. Tu cuota se reinicia mañana.`,
-        quota: currentQuota,
+        error: 'Alcanzaste el tope mensual estimado de $50.000 CLP configurado para Púlpito Digital. Se reinicia el próximo mes.',
+        quota: currentBudget,
       });
       return;
     }
@@ -375,7 +417,7 @@ async function startServer() {
       if (!base64Data) {
         res.status(502).json({
           error: 'Gemini no devolvió una imagen para esa descripción. Intenta reformularla con más detalle visual.',
-          quota: getDailyImageQuota(mediaStorageDir),
+          quota: getMonthlyImageBudget(mediaStorageDir),
         });
         return;
       }
@@ -385,7 +427,7 @@ async function startServer() {
       const buffer = Buffer.from(base64Data, 'base64');
       fs.writeFileSync(path.join(mediaStorageDir, filename), buffer);
 
-      const updatedQuota = incrementDailyImageQuota(mediaStorageDir);
+      const updatedBudget = incrementMonthlyImageBudget(mediaStorageDir, activeModel);
 
       res.json({
         imageUrl: `/generated-media/${filename}`,
@@ -394,7 +436,7 @@ async function startServer() {
         caption: caption.trim(),
         modelUsed: activeModel,
         editedFromReference: Boolean(refPart),
-        quota: updatedQuota,
+        quota: updatedBudget,
       });
     } catch (err) {
       console.error('Gemini Image Generation Error:', err);
@@ -406,12 +448,12 @@ async function startServer() {
         friendly = 'El servicio de generación de imágenes tiene alta demanda temporal. Intenta de nuevo en unos segundos.';
       } else if (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')) {
         status = 429;
-        friendly = `Tu clave de Gemini alcanzó el límite de cuota en Google AI. Para generar hasta ${DAILY_IMAGE_LIMIT} imágenes/día a bajo costo, verifica una clave con facturación activa en Settings > Secrets.`;
+        friendly = 'Tu clave actual de Gemini no tiene cuota disponible en Google AI. Conecta la clave del proyecto con facturación compartida (EQ 4x4) en Settings > Secrets para generar y editar sin límites diarios.';
       } else if (rawMsg.includes('403') || rawMsg.includes('PERMISSION_DENIED') || rawMsg.includes('API_KEY_INVALID')) {
         status = 403;
         friendly = 'Verifica que tu clave GEMINI_API_KEY habilitada para modelos de pago esté activa en Settings > Secrets.';
       }
-      res.status(status).json({ error: friendly, quota: getDailyImageQuota(mediaStorageDir) });
+      res.status(status).json({ error: friendly, quota: getMonthlyImageBudget(mediaStorageDir) });
     }
   });
 
@@ -487,6 +529,50 @@ ${sourceText}`,
 
         const parsed = JSON.parse((response.text ?? '{}').trim() || '{}');
         res.json({ result: parsed, mode: 'slides' });
+        return;
+      }
+
+      if (action === 'suggest_composition') {
+        const response = await generateWithRetry(ai, {
+          model: 'gemini-4-hydrogen',
+          contents: `Analiza esta diapositiva y su contexto bíblico para sugerir 3 composiciones visuales profesionales en formato 16:9:
+Tema/Título actual: ${topic || 'Sin título'}
+Pasaje o referencia: ${scripture || 'No especificado'}
+Contenido/Cuerpo: ${sermonText || 'Sin texto adicional'}
+
+Usa únicamente estas opciones válidas:
+- template: conference_title | bible_verse | impact_quote | explanatory_text | congregation_question | image_with_text | conclusion
+- stylePreset: cinematic | biblical | minimalist | elegant | modern | inspirational | dark | luminous
+- textPosition: top-left | top-center | top-right | middle-left | center | middle-right | bottom-left | bottom-center | bottom-right`,
+          config: {
+            systemInstruction: SERMON_SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                suggestions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      rationale: { type: Type.STRING },
+                      template: { type: Type.STRING },
+                      stylePreset: { type: Type.STRING },
+                      textPosition: { type: Type.STRING },
+                      suggestedImagePrompt: { type: Type.STRING },
+                    },
+                    required: ['name', 'rationale', 'template', 'stylePreset', 'textPosition', 'suggestedImagePrompt'],
+                  },
+                },
+              },
+              required: ['suggestions'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text ?? '{}').trim() || '{}');
+        res.json({ result: parsed, mode: 'compositions' });
         return;
       }
 
@@ -592,10 +678,118 @@ Para cada propuesta incluye: título corto, escena visual recomendada, momento d
     }
   });
 
+  // Spanish Bible chapter & search endpoints (RV1960, NTV, LBLA)
+  const ALLOWED_BIBLE_TRANSLATIONS = new Set(['RV1960', 'NTV', 'LBLA']);
+  const bibleChapterCache = new Map<string, { verse: number; text: string }[]>();
+
+  const cleanBibleHtml = (raw: string): string =>
+    raw
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<sup[^>]*>.*?<\/sup>/gi, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  app.get('/api/bible/chapter', async (req, res) => {
+    const translation = String(req.query.translation || 'RV1960').toUpperCase();
+    const book = Number(req.query.book);
+    const chapter = Number(req.query.chapter);
+
+    if (!ALLOWED_BIBLE_TRANSLATIONS.has(translation)) {
+      res.status(400).json({ error: 'Traducción no soportada en consulta en línea.' });
+      return;
+    }
+    if (!Number.isInteger(book) || book < 1 || book > 66) {
+      res.status(400).json({ error: 'Número de libro inválido (1-66).' });
+      return;
+    }
+    if (!Number.isInteger(chapter) || chapter < 1 || chapter > 150) {
+      res.status(400).json({ error: 'Número de capítulo inválido.' });
+      return;
+    }
+
+    const cacheKey = `${translation}:${book}:${chapter}`;
+    const cached = bibleChapterCache.get(cacheKey);
+    if (cached) {
+      res.json({ translation, book, chapter, verses: cached });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(
+        `https://bolls.life/get-text/${encodeURIComponent(translation)}/${book}/${chapter}/`,
+        { signal: AbortSignal.timeout(7000) }
+      );
+      if (!upstream.ok) {
+        res.status(502).json({ error: 'No se pudo obtener el capítulo bíblico.' });
+        return;
+      }
+      const data = (await upstream.json()) as Array<{ verse?: number; text?: string }>;
+      const verses = Array.isArray(data)
+        ? data
+            .filter((v) => typeof v.verse === 'number' && typeof v.text === 'string')
+            .map((v) => ({
+              verse: Number(v.verse),
+              text: cleanBibleHtml(String(v.text)),
+            }))
+            .sort((a, b) => a.verse - b.verse)
+        : [];
+
+      if (verses.length > 0) {
+        if (bibleChapterCache.size > 400) {
+          const oldest = bibleChapterCache.keys().next().value;
+          if (oldest) bibleChapterCache.delete(oldest);
+        }
+        bibleChapterCache.set(cacheKey, verses);
+      }
+
+      res.json({ translation, book, chapter, verses });
+    } catch {
+      res.status(502).json({ error: 'No hay conexión con el servicio bíblico en este momento.' });
+    }
+  });
+
+  app.get('/api/bible/search', async (req, res) => {
+    const translation = String(req.query.translation || 'RV1960').toUpperCase();
+    const q = String(req.query.q || '').trim();
+    if (!ALLOWED_BIBLE_TRANSLATIONS.has(translation) || q.length < 2) {
+      res.json({ results: [] });
+      return;
+    }
+    try {
+      const upstream = await fetch(
+        `https://bolls.life/v2/find/${encodeURIComponent(translation)}?search=${encodeURIComponent(q)}&match_case=false&match_whole=false`,
+        { signal: AbortSignal.timeout(6000) }
+      );
+      if (!upstream.ok) {
+        res.json({ results: [] });
+        return;
+      }
+      const data = (await upstream.json()) as {
+        results?: Array<{ book?: number; chapter?: number; verse?: number; text?: string }>;
+      };
+      const results = Array.isArray(data.results)
+        ? data.results.slice(0, 30).map((r) => ({
+            book: Number(r.book || 1),
+            chapter: Number(r.chapter || 1),
+            verse: Number(r.verse || 1),
+            text: cleanBibleHtml(String(r.text || '')),
+          }))
+        : [];
+      res.json({ results });
+    } catch {
+      res.json({ results: [] });
+    }
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -75,6 +75,30 @@
         "textColor": { "type": "string", "maxLength": 40 },
         "fontFamily": { "type": "string", "maxLength": 60 },
         "fontSize": { "type": "string", "enum": ["sm", "md", "lg", "xl"] },
+        "textPosition": {
+          "type": "string",
+          "enum": [
+            "top-left",
+            "top-center",
+            "top-right",
+            "middle-left",
+            "center",
+            "middle-right",
+            "bottom-left",
+            "bottom-center",
+            "bottom-right"
+          ]
+        },
+        "textOffsetX": { "type": "number" },
+        "textOffsetY": { "type": "number" },
+        "design": {
+          "type": "object",
+          "description": "Visual styling, layer transforms, image filters, gradients, lighting effects, and extra text blocks."
+        },
+        "speakerCabin": {
+          "type": "object",
+          "description": "Private slide-level preacher notes, biblical context, key ideas, and phrases to remember (never projected)."
+        },
         "transition": { "type": "string", "enum": ["fade", "slide", "zoom", "none"] },
         "autoPlayVideo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },

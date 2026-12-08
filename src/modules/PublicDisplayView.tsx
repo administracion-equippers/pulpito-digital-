@@ -50,6 +50,11 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({
       if (typeof payload.isBlackScreen === 'boolean') {
         setLocalBlack(payload.isBlackScreen);
       }
+      if (Array.isArray(payload.slidesSummary)) {
+        resolveSlideListWithOfflineMedia(payload.slidesSummary)
+          .then((resolved) => setResolvedSlides(resolved))
+          .catch(() => undefined);
+      }
     };
 
     const docRef = doc(db, 'projectionSessions', sessionId);
@@ -162,11 +167,14 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({
         <div className="max-w-md w-full bg-[#12161E] border border-white/10 rounded-2xl p-8 space-y-5 text-center">
           <Monitor className="w-10 h-10 text-[#D4AF37] mx-auto" />
           <div className="space-y-2">
+            <p className="text-[11px] font-mono-ui uppercase tracking-wider text-[#E5C158]">
+              Pantalla Pública · Televisor / Proyector
+            </p>
             <h1 className="font-display text-3xl font-semibold text-white">
               Pantalla de Proyección
             </h1>
             <p className="text-sm text-slate-400">
-              Ingresa el código de sesión generado en el computador para proyectar en este televisor o pantalla.
+              Esta vista muestra únicamente las diapositivas al público (nunca tus notas privadas). Ingresa el código de sesión generado en el computador.
             </p>
           </div>
           <form
@@ -245,7 +253,8 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({
     );
   }
 
-  const currentSlide = resolvedSlides[localSlideIndex];
+  const safeSlideIndex = Math.min(localSlideIndex, Math.max(0, resolvedSlides.length - 1));
+  const currentSlide = resolvedSlides[safeSlideIndex];
 
   return (
     <div className="fixed inset-0 bg-black flex items-center justify-center overflow-hidden group">
@@ -265,7 +274,7 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({
         <div className="text-center space-y-2">
           <div className="w-8 h-8 rounded-full border-2 border-[#D4AF37] border-t-transparent animate-spin mx-auto" />
           <p className="text-xs font-mono-ui text-slate-400">
-            Sincronizando pantalla · Sesión {sessionId}
+            Sincronizando Pantalla Pública · Sesión {sessionId}
           </p>
         </div>
       )}
@@ -276,6 +285,14 @@ export const PublicDisplayView: React.FC<PublicDisplayViewProps> = ({
           <span>Modo sin internet · Contenido en caché</span>
         </div>
       )}
+
+      {/* Subtle hover-only screen role indicator */}
+      <div className="fixed bottom-4 left-4 z-30 opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
+        <div className="px-3 py-1.5 rounded-lg bg-black/75 border border-white/15 text-[11px] font-mono-ui text-slate-300 flex items-center gap-2">
+          <Monitor className="w-3.5 h-3.5 text-[#D4AF37]" />
+          <span>Pantalla Pública · Solo diapositivas · Sesión {sessionId}</span>
+        </div>
+      </div>
 
       {/* Subtle hover-only HDMI / Cast controls */}
       <div className="fixed top-4 right-4 z-30 flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200">

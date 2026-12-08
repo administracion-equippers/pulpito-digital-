@@ -74,7 +74,9 @@ service cloud.firestore {
           'id', 'presentationId', 'ownerId', 'order', 'template', 'title', 'subtitle',
           'body', 'scriptureRef', 'scriptureText', 'mediaUrl', 'mediaType',
           'backgroundImageUrl', 'backgroundColor', 'textColor', 'fontFamily',
-          'fontSize', 'transition', 'autoPlayVideo', 'createdAt', 'updatedAt'
+          'fontSize', 'textPosition', 'textOffsetX', 'textOffsetY',
+          'design', 'speakerCabin',
+          'transition', 'autoPlayVideo', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == slideId && isValidId(data.id)
         && data.presentationId is string && data.presentationId == presentationId && isValidId(data.presentationId)
@@ -97,6 +99,15 @@ service cloud.firestore {
         && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 40))
         && (!('fontFamily' in data) || (data.fontFamily is string && data.fontFamily.size() <= 60))
         && data.fontSize in ['sm', 'md', 'lg', 'xl']
+        && (!('textPosition' in data) || (data.textPosition is string && data.textPosition in [
+          'top-left', 'top-center', 'top-right',
+          'middle-left', 'center', 'middle-right',
+          'bottom-left', 'bottom-center', 'bottom-right'
+        ]))
+        && (!('textOffsetX' in data) || ((data.textOffsetX is number || data.textOffsetX is int) && data.textOffsetX >= -50 && data.textOffsetX <= 50))
+        && (!('textOffsetY' in data) || ((data.textOffsetY is number || data.textOffsetY is int) && data.textOffsetY >= -50 && data.textOffsetY <= 50))
+        && (!('design' in data) || (data.design is map && data.design.size() <= 40))
+        && (!('speakerCabin' in data) || (data.speakerCabin is map && data.speakerCabin.size() <= 12))
         && data.transition in ['fade', 'slide', 'zoom', 'none']
         && data.autoPlayVideo is bool
         && data.createdAt is timestamp
@@ -296,6 +307,8 @@ service cloud.firestore {
             'order', 'template', 'title', 'subtitle', 'body', 'scriptureRef',
             'scriptureText', 'mediaUrl', 'mediaType', 'backgroundImageUrl',
             'backgroundColor', 'textColor', 'fontFamily', 'fontSize',
+            'textPosition', 'textOffsetX', 'textOffsetY',
+            'design', 'speakerCabin',
             'transition', 'autoPlayVideo', 'updatedAt'
           ]);
         allow delete: if isVerified()

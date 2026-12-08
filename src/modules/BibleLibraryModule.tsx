@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   Bookmark,
   BookOpen,
+  Check,
+  Loader2,
   Monitor,
   Plus,
   Search,
@@ -12,6 +14,9 @@ import {
 import {
   BIBLE_BOOKS,
   BIBLE_TRANSLATIONS,
+  getBibleBookNameByNumber,
+  getBibleBookNumber,
+  parseBibleReference,
   RVR1909_CHAPTERS,
   searchBibleVerses,
 } from '../data/bibleData';
@@ -23,6 +28,12 @@ interface BibleLibraryModuleProps {
   favorites: BibleFavorite[];
   customVerses: BibleCustomVerse[];
   defaultTranslation: string;
+  hasActiveSlide?: boolean;
+  onInsertVerseIntoCurrentSlide?: (payload: {
+    reference: string;
+    text: string;
+    fontSize: SlideFontSize;
+  }) => Promise<void>;
   onAddVerseToSlide: (payload: {
     reference: string;
     text: string;
@@ -40,10 +51,14 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
   favorites,
   customVerses,
   defaultTranslation,
+  hasActiveSlide = false,
+  onInsertVerseIntoCurrentSlide,
   onAddVerseToSlide,
   onQuickProjectVerse,
 }) => {
-  const [translation, setTranslation] = useState(defaultTranslation || 'RVR1909');
+  const [translation, setTranslation] = useState(
+    defaultTranslation && defaultTranslation !== 'RVR1909' ? defaultTranslation : 'RV1960'
+  );
   const [testamentFilter, setTestamentFilter] = useState<'ALL' | 'AT' | 'NT'>('ALL');
   const [bookSearch, setBookSearch] = useState('');
   const [selectedBook, setSelectedBook] = useState('Salmos');
@@ -69,11 +84,103 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
   const activeBookMeta =
     BIBLE_BOOKS.find((b) => b.name === selectedBook) || BIBLE_BOOKS[18];
 
+  // Live Bible chapter & keyword search from backend
+  const [remoteChapterVerses, setRemoteChapterVerses] = useState<
+    Array<{ verse: number; text: string }>
+  >([]);
+  const [loadingChapter, setLoadingChapter] = useState(false);
+  const [remoteSearchResults, setRemoteSearchResults] = useState<
+    Array<{ book: string; chapter: number; verse: number; text: string; translation: string }>
+  >([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (translation === 'PERSONAL') {
+      setRemoteChapterVerses([]);
+      return;
+    }
+    const localBuiltIn =
+      translation === 'RVR1909' ? RVR1909_CHAPTERS[selectedBook]?.[selectedChapter] : undefined;
+    if (localBuiltIn) {
+      setRemoteChapterVerses([]);
+      return;
+    }
+
+    const apiTranslation = translation === 'RVR1909' ? 'RV1960' : translation;
+    setLoadingChapter(true);
+    fetch(
+      `/api/bible/chapter?translation=${encodeURIComponent(apiTranslation)}&book=${getBibleBookNumber(
+        selectedBook
+      )}&chapter=${selectedChapter}`
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        setRemoteChapterVerses(Array.isArray(data?.verses) ? data.verses : []);
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteChapterVerses([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChapter(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [translation, selectedBook, selectedChapter]);
+
+  useEffect(() => {
+    const q = keywordQuery.trim();
+    if (!q || q.length < 2) {
+      setRemoteSearchResults([]);
+      return;
+    }
+    const parsedRef = parseBibleReference(q);
+    if (parsedRef) {
+      setRemoteSearchResults([]);
+      return;
+    }
+    if (translation === 'PERSONAL') return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const apiTranslation = translation === 'RVR1909' ? 'RV1960' : translation;
+      fetch(
+        `/api/bible/search?translation=${encodeURIComponent(apiTranslation)}&q=${encodeURIComponent(q)}`
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !Array.isArray(data?.results)) return;
+          setRemoteSearchResults(
+            data.results.map((r: { book: number; chapter: number; verse: number; text: string }) => ({
+              book: getBibleBookNameByNumber(r.book),
+              chapter: r.chapter,
+              verse: r.verse,
+              text: r.text,
+              translation: apiTranslation,
+            }))
+          );
+        })
+        .catch(() => undefined);
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [keywordQuery, translation]);
+
   const chapterVerses = useMemo(() => {
-    const builtIn =
+    const builtIn: Record<number, string> =
       translation === 'RVR1909'
         ? RVR1909_CHAPTERS[selectedBook]?.[selectedChapter] || {}
         : {};
+    for (const rv of remoteChapterVerses) {
+      if (!builtIn[rv.verse]) {
+        builtIn[rv.verse] = rv.text;
+      }
+    }
     const customMap: Record<number, string> = {};
     for (const cv of customVerses) {
       if (cv.book === selectedBook && cv.chapter === selectedChapter) {
@@ -95,30 +202,50 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
       });
     }
     return merged;
-  }, [translation, selectedBook, selectedChapter, customVerses]);
+  }, [translation, selectedBook, selectedChapter, customVerses, remoteChapterVerses]);
 
-  const keywordResults = useMemo(
-    () => searchBibleVerses(keywordQuery, translation, customVerses),
-    [keywordQuery, translation, customVerses]
+  const parsedKeywordReference = useMemo(
+    () => parseBibleReference(keywordQuery),
+    [keywordQuery]
   );
+
+  const keywordResults = useMemo(() => {
+    const local = searchBibleVerses(keywordQuery, translation, customVerses);
+    if (local.length >= 15) return local;
+    const seen = new Set(local.map((l) => `${l.book}:${l.chapter}:${l.verse}`));
+    const combined = [...local];
+    for (const r of remoteSearchResults) {
+      const k = `${r.book}:${r.chapter}:${r.verse}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push(r);
+      }
+    }
+    return combined;
+  }, [keywordQuery, translation, customVerses, remoteSearchResults]);
 
   const selectedVerseText = useMemo(() => {
     const picked = chapterVerses.filter((v) => selectedVerses.includes(v.verse));
     if (picked.length === 0) return '';
     return picked
       .map((v) => (picked.length > 1 ? `${v.verse}. ${v.text}` : v.text))
-      .join(' ');
+      .join(' ')
+      .slice(0, 3000);
   }, [chapterVerses, selectedVerses]);
 
   const selectedReference = useMemo(() => {
     if (selectedVerses.length === 0) return `${selectedBook} ${selectedChapter}`;
     const sorted = [...selectedVerses].sort((a, b) => a - b);
+    const isContiguous =
+      sorted.length > 1 && sorted.every((num, idx) => idx === 0 || num === sorted[idx - 1] + 1);
     const label =
       sorted.length === 1
         ? String(sorted[0])
-        : `${sorted[0]}-${sorted[sorted.length - 1]}`;
-    const transSuffix = translation === 'RVR1909' ? 'RVR1909' : manualTranslationName;
-    return `${selectedBook} ${selectedChapter}:${label} (${transSuffix})`;
+        : isContiguous
+        ? `${sorted[0]}-${sorted[sorted.length - 1]}`
+        : sorted.join(', ');
+    const transSuffix = translation === 'PERSONAL' ? manualTranslationName : translation;
+    return `${selectedBook} ${selectedChapter}:${label} (${transSuffix})`.slice(0, 200);
   }, [selectedBook, selectedChapter, selectedVerses, translation, manualTranslationName]);
 
   const toggleVerse = (verseNum: number) => {
@@ -226,9 +353,34 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
 
         {keywordQuery.trim() && (
           <div className="space-y-2 max-h-60 overflow-y-auto pt-1">
-            {keywordResults.length === 0 ? (
+            {parsedKeywordReference && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBook(parsedKeywordReference.book);
+                  setSelectedChapter(parsedKeywordReference.chapter);
+                  setSelectedVerses(
+                    parsedKeywordReference.verses.length > 0 ? parsedKeywordReference.verses : [1]
+                  );
+                  setKeywordQuery('');
+                }}
+                className="w-full text-left p-3 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/45 hover:bg-[#D4AF37]/25 transition-colors"
+              >
+                <p className="text-xs font-semibold text-[#E5C158]">
+                  Ir directamente a {parsedKeywordReference.book} {parsedKeywordReference.chapter}
+                  {parsedKeywordReference.verses.length > 0
+                    ? `:${parsedKeywordReference.verses[0]}${
+                        parsedKeywordReference.verses.length > 1
+                          ? `-${parsedKeywordReference.verses[parsedKeywordReference.verses.length - 1]}`
+                          : ''
+                      }`
+                    : ''}
+                </p>
+              </button>
+            )}
+            {keywordResults.length === 0 && !parsedKeywordReference ? (
               <p className="text-xs text-slate-400 py-2">
-                No se encontraron coincidencias locales. Selecciona el libro y capítulo abajo para ingresar el versículo manualmente desde tu Biblia.
+                No se encontraron coincidencias. Escribe una cita como «Lucas 2:41-49» o selecciona el libro y capítulo abajo.
               </p>
             ) : (
               keywordResults.map((res, idx) => (
@@ -360,13 +512,18 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
               </div>
             </div>
 
-            {chapterVerses.length === 0 ? (
+            {loadingChapter ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-4 h-4 text-[#D4AF37] animate-spin" />
+                <span>Cargando {selectedBook} {selectedChapter}...</span>
+              </div>
+            ) : chapterVerses.length === 0 ? (
               <div className="p-5 rounded-xl bg-[#0B0D11] border border-white/10 space-y-2">
                 <p className="text-sm font-medium text-amber-200">
-                  Texto íntegro no precargado para {selectedBook} {selectedChapter}
+                  Texto no disponible sin conexión para {selectedBook} {selectedChapter}
                 </p>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Para respetar la fidelidad bíblica y los derechos de autor, Púlpito Digital nunca inventa textos bíblicos. Puedes ingresar abajo el versículo exacto desde tu Biblia impresa o traducción autorizada.
+                  Selecciona RV1960, NTV o LBLA arriba para consultar todos los capítulos, o ingresa el versículo manualmente abajo desde tu traducción autorizada.
                 </p>
               </div>
             ) : (
@@ -418,6 +575,22 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
                     <Bookmark className="w-3.5 h-3.5 text-[#D4AF37]" />
                     <span>Guardar favorito</span>
                   </button>
+                  {hasActiveSlide && onInsertVerseIntoCurrentSlide && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onInsertVerseIntoCurrentSlide({
+                          reference: selectedReference,
+                          text: selectedVerseText,
+                          fontSize: previewSize,
+                        })
+                      }
+                      className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5"
+                    >
+                      <Check className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Insertar en diapositiva actual</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -430,7 +603,7 @@ export const BibleLibraryModule: React.FC<BibleLibraryModuleProps> = ({
                     className="min-h-[40px] px-4 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#E5C158]"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Agregar a diapositiva</span>
+                    <span>Agregar nueva diapositiva</span>
                   </button>
                   <button
                     type="button"

@@ -2,40 +2,67 @@ import React, { useEffect, useRef, useState } from 'react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
+  Bold,
   BookOpen,
+  BringToFront,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Eye,
   Film,
-  GripVertical,
+  Grid,
   Image as ImageIcon,
+  Italic,
   Layers,
   Loader2,
+  Lock,
+  Monitor,
+  Move,
   Palette,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
+  RotateCw,
   Search,
+  SendToBack,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Trash2,
   Type as TypeIcon,
+  Undo2,
+  Unlock,
   Upload,
   Video,
   Wand2,
   X,
 } from 'lucide-react';
-import { SlideCanvas } from '../components/SlideCanvas';
+import { PreacherCabinPanel } from '../components/PreacherCabinPanel';
+import { QuickBiblePickerModal } from '../components/QuickBiblePickerModal';
+import { SelectedCanvasElement, SlideCanvas } from '../components/SlideCanvas';
 import { db, generateSafeId, storage } from '../firebase';
 import {
   BUILTIN_LIBRARY_ASSETS,
   MediaItem,
   Presentation,
+  ProjectionSession,
   SLIDE_TEMPLATES,
   Slide,
+  SlideDesignConfig,
   SlideFontSize,
+  SlideLightingEffect,
+  SlideMediaFilter,
+  SlideSpeakerCabin,
+  SlideStylePreset,
   SlideTemplate,
+  SlideTextPosition,
   SlideTransition,
 } from '../types';
 
@@ -45,19 +72,24 @@ interface SlideEditorModuleProps {
   presentations: Presentation[];
   slides: Slide[];
   mediaItems: MediaItem[];
+  activeSession?: ProjectionSession | null;
+  activeSessionPin?: string | null;
   onSelectPresentation: (id: string) => void;
-  onAddSlide: (template: SlideTemplate) => Promise<void>;
+  onUpdatePresentation?: (id: string, data: Partial<Presentation>) => Promise<void>;
+  onAddSlide: (template: SlideTemplate, customFields?: Partial<Slide>) => Promise<void>;
   onUpdateSlide: (slideId: string, patch: Partial<Slide>) => Promise<void>;
   onDuplicateSlide: (slide: Slide) => Promise<void>;
   onDeleteSlide: (slideId: string) => Promise<void>;
   onReorderSlides: (orderedIds: string[]) => Promise<void>;
+  onUpdateActiveSession?: (patch: Record<string, unknown>) => Promise<void>;
   onOpenBiblePicker: () => void;
   onOpenMediaPicker: () => void;
+  onOpenPreacherView?: () => void;
   onStartProjection: (presentationId: string) => void;
   onShowNotice?: (msg: string) => void;
 }
 
-type InspectorTab = 'text' | 'gallery' | 'gemini' | 'style';
+type CentralEditorTab = 'text' | 'media' | 'styles' | 'layers' | 'backgrounds' | 'ai';
 
 interface GeneratedImageRecord {
   id: string;
@@ -78,11 +110,34 @@ interface ReferenceImageContext {
 }
 
 interface ImageQuotaStatus {
-  dailyLimit: number;
-  usedToday: number;
-  remainingToday: number;
-  date?: string;
+  monthlyBudgetClp: number;
+  estimatedSpentClp: number;
+  remainingBudgetClp: number;
+  imagesCount: number;
+  estimatedMaxImagesRemaining: number;
+  month?: string;
 }
+
+interface CompositionSuggestion {
+  name: string;
+  rationale: string;
+  template: SlideTemplate;
+  stylePreset: SlideStylePreset;
+  textPosition: SlideTextPosition;
+  suggestedImagePrompt: string;
+}
+
+interface GeneratedBiblicalSlide {
+  template: SlideTemplate;
+  title: string;
+  subtitle?: string;
+  body?: string;
+  scriptureRef?: string;
+  scriptureText?: string;
+}
+
+const formatClp = (amount: number) =>
+  `$${new Intl.NumberFormat('es-CL').format(Math.max(0, Math.round(amount)))} CLP`;
 
 const PRESET_COLORS = [
   '#0B0D11',
@@ -101,6 +156,212 @@ const TEXT_COLORS = [
   { hex: '#CBD5E1', label: 'Plata' },
   { hex: '#0B0D11', label: 'Oscuro' },
 ];
+
+const GRADIENT_PRESETS: { id: string; label: string; value: string }[] = [
+  { id: 'none', label: 'Sin degradado', value: '' },
+  { id: 'graphite', label: 'Grafito Real', value: 'linear-gradient(135deg, #0B0D11 0%, #1F2937 100%)' },
+  { id: 'gold-night', label: 'Dorado Nocturno', value: 'linear-gradient(135deg, #0B0D11 0%, #2D220A 65%, #111827 100%)' },
+  { id: 'sanctuary-blue', label: 'Azul Santuario', value: 'linear-gradient(145deg, #090D16 0%, #172554 55%, #0F172A 100%)' },
+  { id: 'warm-dawn', label: 'Alba Cálida', value: 'linear-gradient(135deg, #1C1917 0%, #451A03 55%, #0B0D11 100%)' },
+  { id: 'deep-olive', label: 'Oliva Profundo', value: 'linear-gradient(145deg, #09110D 0%, #143326 60%, #0B0D11 100%)' },
+  { id: 'royal-burgundy', label: 'Borgoña Solemne', value: 'linear-gradient(135deg, #12080A 0%, #3F0F19 60%, #0B0D11 100%)' },
+  { id: 'luminous-ivory', label: 'Marfil Luminoso', value: 'linear-gradient(135deg, #F8FAFC 0%, #E2E8F0 100%)' },
+];
+
+const LIGHTING_EFFECTS: { id: SlideLightingEffect; label: string }[] = [
+  { id: 'none', label: 'Sin efecto' },
+  { id: 'golden_rays', label: 'Rayos dorados' },
+  { id: 'spotlight', label: 'Foco central' },
+  { id: 'vignette', label: 'Viñeta suave' },
+  { id: 'warm_glow', label: 'Resplandor cálido' },
+  { id: 'soft_duotone', label: 'Luz ambiental' },
+];
+
+const MEDIA_FILTERS: { id: SlideMediaFilter; label: string }[] = [
+  { id: 'none', label: 'Original' },
+  { id: 'cinematic', label: 'Cinematográfico' },
+  { id: 'warm', label: 'Cálido' },
+  { id: 'bw', label: 'Blanco y Negro' },
+  { id: 'sepia', label: 'Sepia' },
+  { id: 'dramatic', label: 'Dramático' },
+];
+
+const STYLE_PRESETS: {
+  id: SlideStylePreset;
+  label: string;
+  description: string;
+  previewBg: string;
+  previewAccent: string;
+  patch: Partial<Slide>;
+  designPatch: Partial<SlideDesignConfig>;
+}[] = [
+  {
+    id: 'cinematic',
+    label: 'Cinematográfico',
+    description: 'Alto contraste con rayos cálidos y sombra profunda',
+    previewBg: 'linear-gradient(135deg, #0B0D11 0%, #1F2430 100%)',
+    previewAccent: '#E5C158',
+    patch: { backgroundColor: '#0B0D11', textColor: '#F8FAFC', fontFamily: 'sans' },
+    designPatch: {
+      stylePreset: 'cinematic',
+      backgroundGradient: 'linear-gradient(135deg, #0B0D11 0%, #1E2430 100%)',
+      lightingEffect: 'golden_rays',
+      textShadow: 'strong',
+      mediaFilter: 'cinematic',
+      bold: true,
+    },
+  },
+  {
+    id: 'biblical',
+    label: 'Bíblico',
+    description: 'Serif editorial clásico con tonos pergamino y oro',
+    previewBg: 'linear-gradient(135deg, #1C1917 0%, #3A2611 100%)',
+    previewAccent: '#D4AF37',
+    patch: { backgroundColor: '#1C1917', textColor: '#F8FAFC', fontFamily: 'serif' },
+    designPatch: {
+      stylePreset: 'biblical',
+      backgroundGradient: 'linear-gradient(135deg, #1C1917 0%, #3B2814 100%)',
+      lightingEffect: 'warm_glow',
+      textShadow: 'soft',
+      mediaFilter: 'warm',
+      italic: false,
+    },
+  },
+  {
+    id: 'minimalist',
+    label: 'Minimalista',
+    description: 'Fondo grafito puro y tipografía limpia sin distracciones',
+    previewBg: '#0B0D11',
+    previewAccent: '#CBD5E1',
+    patch: { backgroundColor: '#0B0D11', textColor: '#F8FAFC', fontFamily: 'sans' },
+    designPatch: {
+      stylePreset: 'minimalist',
+      backgroundGradient: '',
+      lightingEffect: 'none',
+      textShadow: 'none',
+      textOutline: 'none',
+      mediaFilter: 'none',
+      bold: false,
+    },
+  },
+  {
+    id: 'elegant',
+    label: 'Elegante',
+    description: 'Azul nocturno solemne con foco central y letras doradas',
+    previewBg: 'linear-gradient(145deg, #090D16 0%, #172554 100%)',
+    previewAccent: '#E5C158',
+    patch: { backgroundColor: '#0F172A', textColor: '#E5C158', fontFamily: 'serif' },
+    designPatch: {
+      stylePreset: 'elegant',
+      backgroundGradient: 'linear-gradient(145deg, #090D16 0%, #172554 100%)',
+      lightingEffect: 'spotlight',
+      textShadow: 'soft',
+      mediaFilter: 'cinematic',
+    },
+  },
+  {
+    id: 'modern',
+    label: 'Moderno',
+    description: 'Estética contemporánea limpia con espaciado amplio',
+    previewBg: 'linear-gradient(135deg, #111827 0%, #1E293B 100%)',
+    previewAccent: '#F8FAFC',
+    patch: { backgroundColor: '#111827', textColor: '#F8FAFC', fontFamily: 'sans' },
+    designPatch: {
+      stylePreset: 'modern',
+      backgroundGradient: 'linear-gradient(135deg, #111827 0%, #1E293B 100%)',
+      lightingEffect: 'soft_duotone',
+      textSpacing: 'wide',
+      textShadow: 'soft',
+      bold: true,
+    },
+  },
+  {
+    id: 'inspirational',
+    label: 'Inspiracional',
+    description: 'Resplandor dorado suave ideal para llamados y citas',
+    previewBg: 'linear-gradient(135deg, #0B0D11 0%, #422006 100%)',
+    previewAccent: '#E5C158',
+    patch: { backgroundColor: '#1C1917', textColor: '#F8FAFC', fontFamily: 'serif' },
+    designPatch: {
+      stylePreset: 'inspirational',
+      backgroundGradient: 'linear-gradient(135deg, #0B0D11 0%, #422006 100%)',
+      lightingEffect: 'golden_rays',
+      textShadow: 'strong',
+      italic: true,
+    },
+  },
+  {
+    id: 'dark',
+    label: 'Oscuro',
+    description: 'Máxima legibilidad en auditorios con proyección brillante',
+    previewBg: '#050608',
+    previewAccent: '#D4AF37',
+    patch: { backgroundColor: '#050608', textColor: '#F8FAFC', fontFamily: 'sans' },
+    designPatch: {
+      stylePreset: 'dark',
+      backgroundGradient: '',
+      lightingEffect: 'vignette',
+      textShadow: 'strong',
+      mediaFilter: 'dramatic',
+    },
+  },
+  {
+    id: 'luminous',
+    label: 'Luminoso',
+    description: 'Fondo claro de alto contraste con texto grafito oscuro',
+    previewBg: 'linear-gradient(135deg, #F8FAFC 0%, #E2E8F0 100%)',
+    previewAccent: '#0B0D11',
+    patch: { backgroundColor: '#F8FAFC', textColor: '#0B0D11', fontFamily: 'serif' },
+    designPatch: {
+      stylePreset: 'luminous',
+      backgroundGradient: 'linear-gradient(135deg, #F8FAFC 0%, #E2E8F0 100%)',
+      lightingEffect: 'none',
+      textShadow: 'none',
+      textOutline: 'none',
+    },
+  },
+];
+
+const TEXT_POSITION_GRID: {
+  id: SlideTextPosition;
+  label: string;
+  shortLabel: string;
+  dotAlign: string;
+}[] = [
+  { id: 'top-left', label: 'Arriba izquierda', shortLabel: 'Arr. izq.', dotAlign: 'items-start justify-start' },
+  { id: 'top-center', label: 'Arriba centro', shortLabel: 'Arriba', dotAlign: 'items-start justify-center' },
+  { id: 'top-right', label: 'Arriba derecha', shortLabel: 'Arr. der.', dotAlign: 'items-start justify-end' },
+  { id: 'middle-left', label: 'Centro izquierda', shortLabel: 'Izquierda', dotAlign: 'items-center justify-start' },
+  { id: 'center', label: 'Centro exacto', shortLabel: 'Centro', dotAlign: 'items-center justify-center' },
+  { id: 'middle-right', label: 'Centro derecha', shortLabel: 'Derecha', dotAlign: 'items-center justify-end' },
+  { id: 'bottom-left', label: 'Abajo izquierda', shortLabel: 'Ab. izq.', dotAlign: 'items-end justify-start' },
+  { id: 'bottom-center', label: 'Abajo centro', shortLabel: 'Abajo', dotAlign: 'items-end justify-center' },
+  { id: 'bottom-right', label: 'Abajo derecha', shortLabel: 'Ab. der.', dotAlign: 'items-end justify-end' },
+];
+
+const getDefaultTextPosition = (template: SlideTemplate): SlideTextPosition => {
+  if (template === 'explanatory_text' || template === 'image_with_text') return 'middle-left';
+  if (template === 'fullscreen_photo') return 'bottom-left';
+  return 'center';
+};
+
+const isLikelyImageUrl = (url: string) =>
+  /\.(jpg|jpeg|png|webp|gif|avif)(\?|$)/i.test(url) || url.startsWith('data:image/');
+
+const isLikelyVideoUrl = (url: string) =>
+  /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url) || url.startsWith('data:video/');
+
+const resolveMediaTypeForTemplate = (
+  tpl: SlideTemplate,
+  mediaUrl: string,
+  currentType: Slide['mediaType']
+): Slide['mediaType'] => {
+  if (!mediaUrl.trim()) return 'none';
+  if (isLikelyVideoUrl(mediaUrl)) return 'video';
+  if (isLikelyImageUrl(mediaUrl)) return 'image';
+  if (tpl === 'fullscreen_video') return 'video';
+  return currentType === 'none' ? 'image' : currentType;
+};
 
 const GEMINI_QUICK_IDEAS = [
   {
@@ -146,89 +407,165 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
   presentations,
   slides,
   mediaItems,
+  activeSession = null,
+  activeSessionPin = null,
   onSelectPresentation,
+  onUpdatePresentation,
   onAddSlide,
   onUpdateSlide,
   onDuplicateSlide,
   onDeleteSlide,
   onReorderSlides,
+  onUpdateActiveSession,
   onOpenBiblePicker,
   onOpenMediaPicker,
+  onOpenPreacherView,
   onStartProjection,
   onShowNotice,
 }) => {
   const deviceUploadRef = useRef<HTMLInputElement | null>(null);
   const aiPromptRef = useRef<HTMLTextAreaElement | null>(null);
+
   const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Slide | null>(null);
   const [dirty, setDirty] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<InspectorTab>('text');
+
+  // Direct Visual Canvas state
+  const [activeTab, setActiveTab] = useState<CentralEditorTab>('text');
+  const [selectedElement, setSelectedElement] = useState<SelectedCanvasElement>('text');
+  const [layerFocus, setLayerFocus] = useState<'text' | 'media' | 'background'>('text');
+  const [showGrid, setShowGrid] = useState(false);
+  const [mobileWorkspaceView, setMobileWorkspaceView] = useState<'cabin' | 'editor'>('editor');
+
+  // Undo / Redo history per slide
+  const [undoStack, setUndoStack] = useState<Slide[]>([]);
+  const [redoStack, setRedoStack] = useState<Slide[]>([]);
 
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [showFullscreenPreview, setShowFullscreenPreview] = useState(false);
+  const [showQuickBibleModal, setShowQuickBibleModal] = useState(false);
 
   // Gallery & Video controls
   const [gallerySearch, setGallerySearch] = useState('');
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'image' | 'video' | 'background'>('all');
-  const [uploadTarget, setUploadTarget] = useState<'media' | 'background'>('media');
+  const [uploadTarget, setUploadTarget] = useState<'media' | 'background' | 'bgVideo'>('media');
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Gemini Image Generator state
+  // Gemini AI Image & Composition Studio state
+  const [aiMode, setAiMode] = useState<'images' | 'compositions' | 'biblical_slides'>('images');
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiStyle, setAiStyle] = useState<'cinematic' | 'oil_painting' | 'minimalist' | 'illustration'>('cinematic');
   const [aiAspectRatio, setAiAspectRatio] = useState<'16:9' | '4:3' | '1:1'>('16:9');
   const [aiQuality, setAiQuality] = useState<'standard' | 'hd'>('standard');
+  const [aiTargetSlot, setAiTargetSlot] = useState<'media' | 'background'>('background');
   const [showAiOptions, setShowAiOptions] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [referenceImage, setReferenceImage] = useState<ReferenceImageContext | null>(null);
   const [generatedHistory, setGeneratedHistory] = useState<GeneratedImageRecord[]>([]);
   const [imageQuota, setImageQuota] = useState<ImageQuotaStatus>({
-    dailyLimit: 20,
-    usedToday: 0,
-    remainingToday: 20,
+    monthlyBudgetClp: 50000,
+    estimatedSpentClp: 0,
+    remainingBudgetClp: 50000,
+    imagesCount: 0,
+    estimatedMaxImagesRemaining: 1250,
   });
 
+  // AI Composition & Biblical Slide Designer state
+  const [compositionLoading, setCompositionLoading] = useState(false);
+  const [compositionSuggestions, setCompositionSuggestions] = useState<CompositionSuggestion[]>([]);
+  const [biblicalInput, setBiblicalInput] = useState('');
+  const [biblicalLoading, setBiblicalLoading] = useState(false);
+  const [biblicalSlidesResult, setBiblicalSlidesResult] = useState<GeneratedBiblicalSlide[]>([]);
+
   const sortedSlides = [...slides].sort((a, b) => a.order - b.order);
-  const activeSlide =
-    sortedSlides.find((s) => s.id === selectedSlideId) || sortedSlides[0] || null;
+  const activeSlideIndex = sortedSlides.findIndex((s) => s.id === (selectedSlideId || sortedSlides[0]?.id));
+  const activeSlide = activeSlideIndex >= 0 ? sortedSlides[activeSlideIndex] : sortedSlides[0] || null;
 
   useEffect(() => {
     let active = true;
     fetch('/api/gemini/image-quota')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!active || !data || typeof data.dailyLimit !== 'number') return;
+        if (!active || !data || typeof data.monthlyBudgetClp !== 'number') return;
         setImageQuota({
-          dailyLimit: data.dailyLimit,
-          usedToday: Number(data.usedToday || 0),
-          remainingToday: Number(data.remainingToday ?? data.dailyLimit),
-          date: data.date,
+          monthlyBudgetClp: data.monthlyBudgetClp,
+          estimatedSpentClp: Number(data.estimatedSpentClp || 0),
+          remainingBudgetClp: Number(data.remainingBudgetClp ?? data.monthlyBudgetClp),
+          imagesCount: Number(data.imagesCount || 0),
+          estimatedMaxImagesRemaining: Number(data.estimatedMaxImagesRemaining || 0),
+          month: data.month,
         });
       })
-      .catch(() => {
-        // Keep default 20/day display if offline
-      });
+      .catch(() => undefined);
     return () => {
       active = false;
     };
   }, [activeTab]);
+
+  const prevSlideIdsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    const currentIds = sortedSlides.map((s) => s.id);
+    const prevIds = prevSlideIdsRef.current;
+    if (prevIds.length > 0 && currentIds.length > prevIds.length) {
+      const addedId = currentIds.find((id) => !prevIds.includes(id));
+      if (addedId) {
+        setSelectedSlideId(addedId);
+      }
+    }
+    prevSlideIdsRef.current = currentIds;
+  }, [slides]);
 
   useEffect(() => {
     if (activeSlide) {
       setSelectedSlideId(activeSlide.id);
       setDraft(activeSlide);
       setDirty(false);
+      setUndoStack([]);
+      setRedoStack([]);
     } else {
       setDraft(null);
       setDirty(false);
+      setUndoStack([]);
+      setRedoStack([]);
     }
   }, [activeSlide?.id, presentation?.id]);
 
-  // Auto-save slide edits after 850ms
+  useEffect(() => {
+    if (activeSlide && !dirty && draft && draft.id === activeSlide.id) {
+      if (
+        draft.scriptureRef !== activeSlide.scriptureRef ||
+        draft.scriptureText !== activeSlide.scriptureText ||
+        draft.title !== activeSlide.title ||
+        draft.body !== activeSlide.body
+      ) {
+        setDraft(activeSlide);
+      }
+    }
+  }, [activeSlide, dirty]);
+
+  // Follow real-time slide changes triggered from the preacher's phone or tablet
+  useEffect(() => {
+    if (
+      dirty ||
+      !activeSession ||
+      activeSession.status !== 'active' ||
+      !presentation ||
+      activeSession.presentationId !== presentation.id
+    ) {
+      return;
+    }
+    const target = sortedSlides[activeSession.currentSlideIndex];
+    if (target && target.id !== selectedSlideId) {
+      setSelectedSlideId(target.id);
+    }
+  }, [activeSession?.currentSlideIndex, activeSession?.status, activeSession?.presentationId, presentation?.id]);
+
+  // Auto-save slide edits after 750ms
   useEffect(() => {
     if (!dirty || !draft) return;
     const timer = window.setTimeout(async () => {
@@ -248,15 +585,81 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         fontSize: draft.fontSize,
         transition: draft.transition,
         autoPlayVideo: draft.autoPlayVideo,
+        textPosition: draft.textPosition || getDefaultTextPosition(draft.template),
+        textOffsetX: Math.round(Math.max(-45, Math.min(45, draft.textOffsetX ?? 0))),
+        textOffsetY: Math.round(Math.max(-45, Math.min(45, draft.textOffsetY ?? 0))),
+        design: draft.design || {},
+        speakerCabin: draft.speakerCabin || {},
       });
       setDirty(false);
-    }, 850);
+    }, 750);
     return () => window.clearTimeout(timer);
   }, [dirty, draft, onUpdateSlide]);
 
   const patchDraft = (patch: Partial<Slide>) => {
-    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setDraft((prev) => {
+      if (!prev) return prev;
+      setUndoStack((hist) => [...hist.slice(-24), prev]);
+      setRedoStack([]);
+      return { ...prev, ...patch };
+    });
     setDirty(true);
+  };
+
+  const patchDesign = (designPatch: Partial<SlideDesignConfig>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      setUndoStack((hist) => [...hist.slice(-24), prev]);
+      setRedoStack([]);
+      return {
+        ...prev,
+        design: { ...(prev.design || {}), ...designPatch },
+      };
+    });
+    setDirty(true);
+  };
+
+  const patchSpeakerCabin = (cabinPatch: Partial<SlideSpeakerCabin>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        speakerCabin: { ...(prev.speakerCabin || {}), ...cabinPatch },
+      };
+    });
+    setDirty(true);
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0 || !draft) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((hist) => hist.slice(0, -1));
+    setRedoStack((hist) => [...hist, draft]);
+    setDraft(previous);
+    setDirty(true);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0 || !draft) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((hist) => hist.slice(0, -1));
+    setUndoStack((hist) => [...hist, draft]);
+    setDraft(next);
+    setDirty(true);
+  };
+
+  const handleSelectCanvasElement = (el: SelectedCanvasElement) => {
+    setSelectedElement(el);
+    if (el === 'text') {
+      setLayerFocus('text');
+      if (activeTab === 'media' || activeTab === 'backgrounds') setActiveTab('text');
+    } else if (el === 'media') {
+      setLayerFocus('media');
+      if (activeTab === 'text' || activeTab === 'backgrounds') setActiveTab('media');
+    } else if (el === 'background') {
+      setLayerFocus('background');
+      if (activeTab === 'text' || activeTab === 'media') setActiveTab('backgrounds');
+    }
   };
 
   const handleMove = async (index: number, delta: number) => {
@@ -302,8 +705,34 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
     return item.name.toLowerCase().includes(q) || item.category.toLowerCase().includes(q);
   });
 
-  const applyMediaToSlide = (item: Pick<MediaItem, 'downloadUrl' | 'mediaType' | 'name'>, role: 'media' | 'background') => {
+  const handleSwapSlideImages = () => {
+    if (!draft || draft.mediaType !== 'image' || !draft.mediaUrl || !draft.backgroundImageUrl) return;
+    patchDraft({
+      mediaUrl: draft.backgroundImageUrl,
+      mediaType: 'image',
+      backgroundImageUrl: draft.mediaUrl,
+    });
+    onShowNotice?.('Se intercambiaron la imagen principal y la imagen de fondo.');
+  };
+
+  const applyMediaToSlide = (
+    item: Pick<MediaItem, 'downloadUrl' | 'mediaType' | 'name'>,
+    role: 'media' | 'background' | 'bgVideo'
+  ) => {
     if (!draft) return;
+    if (role === 'bgVideo' && item.mediaType === 'video') {
+      const nextTemplate =
+        draft.template === 'fullscreen_photo' || draft.template === 'fullscreen_video'
+          ? 'conference_title'
+          : draft.template;
+      patchDraft({
+        template: nextTemplate,
+        design: { ...(draft.design || {}), backgroundVideoUrl: item.downloadUrl },
+      });
+      onShowNotice?.(`Video de fondo aplicado: ${item.name}`);
+      return;
+    }
+
     if (role === 'background' && item.mediaType === 'image') {
       const nextTemplate =
         draft.template === 'fullscreen_photo' || draft.template === 'fullscreen_video'
@@ -312,6 +741,7 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
       patchDraft({
         backgroundImageUrl: item.downloadUrl,
         template: nextTemplate,
+        design: { ...(draft.design || {}), backgroundVideoUrl: '' },
       });
       onShowNotice?.(`Fondo aplicado: ${item.name}`);
       return;
@@ -337,7 +767,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
     }
   };
 
-  // Direct upload from device gallery (iPhone / Android / Desktop)
   const handleDeviceGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !draft) return;
@@ -360,7 +789,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
     let finalStoragePath = '';
 
     try {
-      // Try Firebase Storage first
       try {
         const storageRef = ref(storage, storagePath);
         const task = uploadBytesResumable(storageRef, file);
@@ -378,7 +806,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         downloadUrl = await getDownloadURL(storageRef);
         finalStoragePath = storagePath;
       } catch {
-        // Fallback to server media storage if Firebase Storage isn't enabled yet
         setUploadProgress(55);
         const resp = await fetch('/api/media/upload', {
           method: 'POST',
@@ -411,13 +838,20 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         createdAt: serverTimestamp(),
       });
 
+      const resolvedRole = isVideo
+        ? uploadTarget === 'bgVideo'
+          ? 'bgVideo'
+          : 'media'
+        : uploadTarget === 'bgVideo'
+        ? 'background'
+        : uploadTarget;
       applyMediaToSlide(
         {
           downloadUrl,
           mediaType: isVideo ? 'video' : 'image',
           name: file.name,
         },
-        isVideo ? 'media' : uploadTarget
+        resolvedRole
       );
     } catch (err) {
       setUploadError(
@@ -451,7 +885,8 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
       historySteps: resolvedSteps,
       label,
     });
-    setActiveTab('gemini');
+    setAiMode('images');
+    setActiveTab('ai');
     setAiPrompt('');
     setAiError(null);
     window.setTimeout(() => {
@@ -459,7 +894,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
     }, 60);
   };
 
-  // Generate Image with Gemini directly inside Slide Editor
   const handleGenerateWithGemini = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPrompt = aiPrompt.trim();
@@ -484,12 +918,14 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         }),
       });
       const data = await resp.json();
-      if (data?.quota && typeof data.quota.dailyLimit === 'number') {
+      if (data?.quota && typeof data.quota.monthlyBudgetClp === 'number') {
         setImageQuota({
-          dailyLimit: data.quota.dailyLimit,
-          usedToday: Number(data.quota.usedToday || 0),
-          remainingToday: Number(data.quota.remainingToday ?? 0),
-          date: data.quota.date,
+          monthlyBudgetClp: data.quota.monthlyBudgetClp,
+          estimatedSpentClp: Number(data.quota.estimatedSpentClp || 0),
+          remainingBudgetClp: Number(data.quota.remainingBudgetClp ?? 0),
+          imagesCount: Number(data.quota.imagesCount || 0),
+          estimatedMaxImagesRemaining: Number(data.quota.estimatedMaxImagesRemaining || 0),
+          month: data.quota.month,
         });
       }
       if (!resp.ok || !data.imageUrl) {
@@ -512,7 +948,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
       };
 
       setGeneratedHistory((prev) => {
-        // Ensure external starting image also appears as v1 in the version strip
         const needsSeed =
           prevRef &&
           !prev.some((item) => item.url === prevRef.url) &&
@@ -542,10 +977,8 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         label: cleanPrompt.slice(0, 70),
       });
 
-      // Clear prompt immediately so the user can type the next edit smoothly
       setAiPrompt('');
 
-      // If the active slide is already showing the previous image version, sync it automatically
       if (prevRef && draft) {
         const slidePatch: Partial<Slide> = {};
         if (draft.mediaType === 'image' && draft.mediaUrl === prevRef.url) {
@@ -559,7 +992,6 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         }
       }
 
-      // Persist in Media Library automatically so it can be reused anytime
       const mediaId = generateSafeId('med');
       await setDoc(doc(db, 'mediaItems', mediaId), {
         id: mediaId,
@@ -590,12 +1022,95 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
     }
   };
 
+  const handleSuggestCompositions = async () => {
+    if (!draft) return;
+    setAiError(null);
+    setCompositionLoading(true);
+    try {
+      const resp = await fetch('/api/gemini/sermon-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'suggest_composition',
+          topic: draft.title || presentation?.title || '',
+          scripture: draft.scriptureRef || presentation?.mainScripture || '',
+          sermonText: draft.body || draft.scriptureText || presentation?.centralTheme || '',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.result?.suggestions) {
+        throw new Error(data.error || 'No se pudieron obtener sugerencias de composición.');
+      }
+      setCompositionSuggestions(data.result.suggestions);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Error al consultar composiciones IA.');
+    } finally {
+      setCompositionLoading(false);
+    }
+  };
+
+  const applyCompositionSuggestion = (s: CompositionSuggestion) => {
+    if (!draft) return;
+    const preset = STYLE_PRESETS.find((p) => p.id === s.stylePreset) || STYLE_PRESETS[0];
+    patchDraft({
+      template: s.template,
+      textPosition: s.textPosition,
+      textOffsetX: 0,
+      textOffsetY: 0,
+      ...preset.patch,
+      design: { ...(draft.design || {}), ...preset.designPatch },
+    });
+    onShowNotice?.(`Composición "${s.name}" aplicada.`);
+  };
+
+  const handleDesignFromBiblicalContent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const content = biblicalInput.trim();
+    if (!content) return;
+    setAiError(null);
+    setBiblicalLoading(true);
+    try {
+      const resp = await fetch('/api/gemini/sermon-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'convert_to_slides',
+          sermonText: content,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.result?.slides) {
+        throw new Error(data.error || 'No se pudieron diseñar diapositivas desde el contenido.');
+      }
+      setBiblicalSlidesResult(data.result.slides);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Error al diseñar diapositivas con IA.');
+    } finally {
+      setBiblicalLoading(false);
+    }
+  };
+
+  const handleInsertGeneratedBiblicalSlides = async () => {
+    if (biblicalSlidesResult.length === 0) return;
+    for (const s of biblicalSlidesResult) {
+      await onAddSlide(s.template || 'explanatory_text', {
+        title: s.title || '',
+        subtitle: s.subtitle || '',
+        body: s.body || '',
+        scriptureRef: s.scriptureRef || '',
+        scriptureText: s.scriptureText || '',
+      });
+    }
+    onShowNotice?.(`Se agregaron ${biblicalSlidesResult.length} diapositivas diseñadas por IA.`);
+    setBiblicalSlidesResult([]);
+  };
+
   if (!presentation) {
     return (
       <div className="bg-[#12161E] border border-white/10 rounded-2xl p-10 text-center space-y-4">
-        <h2 className="font-display text-3xl text-white">Editor de Presentaciones 16:9</h2>
+        <h2 className="font-display text-3xl text-white">Cabina y Editor de Presentaciones 16:9</h2>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Selecciona una prédica o conferencia existente para diseñar sus diapositivas.
+          Selecciona una prédica o conferencia existente para editar sus diapositivas junto a tu cabina del predicador.
         </p>
         {presentations.length > 0 && (
           <div className="flex flex-wrap justify-center gap-2 pt-2">
@@ -615,16 +1130,40 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
     );
   }
 
+  const design: SlideDesignConfig = draft?.design || {};
+  const mediaIsVideo = Boolean(
+    draft && draft.mediaType === 'video' && !isLikelyImageUrl(draft.mediaUrl)
+  );
+  const isLiveThisPresentation =
+    activeSession &&
+    activeSession.status === 'active' &&
+    activeSession.presentationId === presentation.id;
+
+  const activeLayerLocked =
+    layerFocus === 'background'
+      ? Boolean(design.lockBg)
+      : layerFocus === 'media'
+      ? Boolean(design.lockMedia)
+      : Boolean(design.lockText);
+
+  const effectiveMediaFit: 'cover' | 'contain' =
+    design.mediaFit ??
+    (draft?.template === 'image_with_text' || draft?.template === 'fullscreen_photo'
+      ? 'contain'
+      : 'cover');
+
+  const hasVisualBackground = Boolean(draft && (draft.backgroundImageUrl || design.backgroundVideoUrl));
+
   return (
-    <div className="space-y-4">
-      {/* Top Studio Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#12161E] border border-white/10 rounded-2xl p-4">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
+    <div className="space-y-3">
+      {/* Compact Studio Control Bar */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 bg-[#12161E] border border-white/10 rounded-2xl px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <select
             value={presentation.id}
             onChange={(e) => onSelectPresentation(e.target.value)}
             aria-label="Seleccionar presentación"
-            className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/15 text-sm leading-normal font-semibold text-white max-w-xs sm:max-w-sm truncate focus:outline-none focus:border-[#D4AF37]"
+            className="h-10 px-3 py-0 rounded-xl bg-[#0B0D11] border border-white/15 text-sm font-semibold text-white max-w-xs sm:max-w-sm truncate focus:outline-none focus:border-[#D4AF37]"
           >
             {presentations.map((p) => (
               <option key={p.id} value={p.id}>
@@ -633,69 +1172,104 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
             ))}
           </select>
           <span className="text-xs font-mono-ui text-slate-400 whitespace-nowrap tabular-nums">
-            {sortedSlides.length} diapositivas · 16:9
+            {sortedSlides.length} diapositivas · 16:9 · {dirty ? 'Guardando...' : 'Sincronizado'}
           </span>
+          {isLiveThisPresentation && (
+            <span className="text-xs font-mono-ui text-emerald-300 flex items-center gap-1 whitespace-nowrap">
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Proyectando en vivo · {activeSession?.id}</span>
+            </span>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Undo / Redo + Grid */}
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            title="Deshacer cambio"
+            className="min-h-[38px] px-2.5 rounded-xl bg-[#0B0D11] border border-white/10 text-xs text-slate-200 hover:border-white/25 disabled:opacity-35 flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Deshacer</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            title="Rehacer cambio"
+            className="min-h-[38px] px-2.5 rounded-xl bg-[#0B0D11] border border-white/10 text-xs text-slate-200 hover:border-white/25 disabled:opacity-35 flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Rehacer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGrid((v) => !v)}
+            title="Mostrar u ocultar cuadrícula de alineación"
+            className={`min-h-[38px] px-2.5 rounded-xl border text-xs flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              showGrid
+                ? 'bg-[#D4AF37]/20 border-[#D4AF37] text-[#E5C158]'
+                : 'bg-[#0B0D11] border-white/10 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Grid className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Cuadrícula</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowTemplateModal(true)}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#E5C158] whitespace-nowrap shrink-0"
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#E5C158] whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>Nueva diapositiva</span>
           </button>
           <button
             type="button"
-            onClick={onOpenBiblePicker}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            onClick={() => setShowQuickBibleModal(true)}
+            className="min-h-[38px] px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <BookOpen className="w-3.5 h-3.5 text-[#D4AF37]" />
-            <span>Insertar versículo</span>
+            <span>Versículo</span>
           </button>
           <button
             type="button"
             onClick={() => setShowFullscreenPreview(true)}
             disabled={!draft}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
+            className="min-h-[38px] px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40"
           >
             <Eye className="w-3.5 h-3.5" />
-            <span>Previsualizar</span>
+            <span className="hidden sm:inline">Previsualizar</span>
           </button>
           <button
             type="button"
             onClick={() => onStartProjection(presentation.id)}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Play className="w-3.5 h-3.5" />
-            <span>Iniciar proyección</span>
+            <span>Proyectar</span>
           </button>
         </div>
       </div>
 
-      {/* Main 3-Column Studio Workspace */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Column 1: Drag-and-Drop Slide List */}
-        <div className="xl:col-span-2 bg-[#12161E] border border-white/10 rounded-2xl p-3 space-y-2.5 max-h-[760px] overflow-y-auto">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-slate-200">Diapositivas</span>
-            <span className="text-[11px] text-slate-500 tabular-nums">{sortedSlides.length}</span>
+      {/* Compact Horizontal Filmstrip of Slides */}
+      <div className="bg-[#12161E] border border-white/10 rounded-2xl px-3 py-2.5 flex items-center gap-2 overflow-x-auto">
+        {sortedSlides.length === 0 ? (
+          <div className="flex items-center justify-between w-full py-1 px-2">
+            <span className="text-xs text-slate-400">Sin diapositivas todavía.</span>
+            <button
+              type="button"
+              onClick={() => setShowTemplateModal(true)}
+              className="min-h-[34px] px-3 rounded-lg bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold whitespace-nowrap"
+            >
+              Agregar primera diapositiva
+            </button>
           </div>
-
-          {sortedSlides.length === 0 ? (
-            <div className="py-8 text-center space-y-3">
-              <p className="text-xs text-slate-400">Sin diapositivas todavía.</p>
-              <button
-                type="button"
-                onClick={() => setShowTemplateModal(true)}
-                className="px-3.5 py-2 rounded-lg bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold"
-              >
-                Agregar primera
-              </button>
-            </div>
-          ) : (
-            sortedSlides.map((slide, idx) => {
+        ) : (
+          <>
+            {sortedSlides.map((slide, idx) => {
               const isSelected = draft?.id === slide.id;
               return (
                 <div
@@ -705,17 +1279,16 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={() => handleDropOnSlide(slide.id)}
                   onClick={() => setSelectedSlideId(slide.id)}
-                  className={`group rounded-xl p-2 border cursor-pointer transition-colors ${
+                  className={`w-36 shrink-0 rounded-xl p-1.5 border cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-[#181E2A] border-[#D4AF37]'
-                      : 'bg-[#0B0D11]/70 border-white/8 hover:border-white/20'
+                      : 'bg-[#0B0D11]/75 border-white/8 hover:border-white/25'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1 mb-1.5">
-                    <div className="flex items-center gap-1 text-xs font-mono-ui text-slate-400">
-                      <GripVertical className="w-3.5 h-3.5 text-slate-500" />
-                      <span>{String(idx + 1).padStart(2, '0')}</span>
-                    </div>
+                  <div className="flex items-center justify-between gap-1 mb-1 px-0.5">
+                    <span className="text-[10px] font-mono-ui text-slate-400 tabular-nums">
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
                     <div className="flex items-center gap-0.5">
                       <button
                         type="button"
@@ -724,10 +1297,10 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                           handleMove(idx, -1);
                         }}
                         disabled={idx === 0}
-                        className="p-1 text-slate-400 hover:text-white disabled:opacity-25"
-                        aria-label="Subir diapositiva"
+                        className="p-0.5 text-slate-500 hover:text-white disabled:opacity-25"
+                        aria-label="Mover atrás"
                       >
-                        <ArrowUp className="w-3 h-3" />
+                        <ChevronLeft className="w-3 h-3" />
                       </button>
                       <button
                         type="button"
@@ -736,10 +1309,10 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                           handleMove(idx, 1);
                         }}
                         disabled={idx === sortedSlides.length - 1}
-                        className="p-1 text-slate-400 hover:text-white disabled:opacity-25"
-                        aria-label="Bajar diapositiva"
+                        className="p-0.5 text-slate-500 hover:text-white disabled:opacity-25"
+                        aria-label="Mover adelante"
                       >
-                        <ArrowDown className="w-3 h-3" />
+                        <ChevronRight className="w-3 h-3" />
                       </button>
                       <button
                         type="button"
@@ -747,7 +1320,7 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                           e.stopPropagation();
                           onDuplicateSlide(slide);
                         }}
-                        className="p-1 text-slate-400 hover:text-[#D4AF37]"
+                        className="p-0.5 text-slate-500 hover:text-[#D4AF37]"
                         aria-label="Duplicar diapositiva"
                       >
                         <Copy className="w-3 h-3" />
@@ -758,7 +1331,7 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                           e.stopPropagation();
                           onDeleteSlide(slide.id);
                         }}
-                        className="p-1 text-slate-400 hover:text-red-400"
+                        className="p-0.5 text-slate-500 hover:text-red-400"
                         aria-label="Eliminar diapositiva"
                       >
                         <Trash2 className="w-3 h-3" />
@@ -770,289 +1343,789 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                   </div>
                 </div>
               );
-            })
-          )}
+            })}
+            <button
+              type="button"
+              onClick={() => setShowTemplateModal(true)}
+              className="w-24 h-[92px] shrink-0 rounded-xl border border-dashed border-white/15 hover:border-[#D4AF37] text-xs text-slate-400 hover:text-[#E5C158] flex flex-col items-center justify-center gap-1 transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Agregar</span>
+            </button>
+          </>
+        )}
+      </div>
 
-          <button
-            type="button"
-            onClick={() => setShowTemplateModal(true)}
-            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-white/15 hover:border-[#D4AF37]/60 text-xs text-slate-300 hover:text-[#E5C158] flex items-center justify-center gap-1.5 transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Agregar diapositiva</span>
-          </button>
-        </div>
+      {/* Mobile Priority Switcher (Phone: Preacher Cabin vs Visual Editor) */}
+      <div className="lg:hidden grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#12161E] border border-white/10">
+        <button
+          type="button"
+          onClick={() => setMobileWorkspaceView('cabin')}
+          className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors ${
+            mobileWorkspaceView === 'cabin'
+              ? 'bg-[#D4AF37] text-[#0B0D11]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          Predicador
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileWorkspaceView('editor')}
+          className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors ${
+            mobileWorkspaceView === 'editor'
+              ? 'bg-[#D4AF37] text-[#0B0D11]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          Diapositiva y Edición
+        </button>
+      </div>
 
-        {/* Column 2: 16:9 Live Preview + Quick Template & Media Strip */}
-        <div className="xl:col-span-5 space-y-4">
-          <div className="bg-[#12161E] border border-white/10 rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Vista panorámica 16:9</span>
-              <span className="font-mono-ui text-slate-300">
-                {dirty ? 'Guardando cambios...' : 'Sincronizado'}
+      {/* TOP 2-ZONE STAGE: LEFT = 16:9 PROJECTED SLIDE | RIGHT = PRIVATE PREACHER CABIN */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        {/* ZONA IZQUIERDA: DIAPOSITIVA PROYECTADA (7/12 width on desktop) */}
+        <div
+          className={`lg:col-span-7 bg-[#12161E] border border-white/10 rounded-2xl p-4 flex flex-col justify-between gap-3 ${
+            mobileWorkspaceView === 'cabin' ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-slate-300 min-w-0">
+              <Monitor className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+              <span className="font-semibold text-white whitespace-nowrap">
+                Diapositiva Proyectada 16:9
+              </span>
+              <span className="hidden sm:inline text-slate-400 truncate">
+                · Vista exacta del público
               </span>
             </div>
-            {draft ? (
-              <div className="rounded-xl overflow-hidden border border-white/15 shadow-2xl">
-                <SlideCanvas slide={draft} />
-              </div>
-            ) : (
-              <div className="aspect-video rounded-xl bg-[#0B0D11] border border-white/10 flex items-center justify-center text-sm text-slate-500">
-                Crea o selecciona una diapositiva para editarla.
-              </div>
-            )}
 
-            {/* Quick actions directly under preview */}
             {draft && (
-              <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                <div className="inline-flex items-center rounded-lg bg-[#0B0D11] border border-white/10 p-0.5">
                   <button
                     type="button"
-                    onClick={() => setActiveTab('gallery')}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap"
+                    onClick={() => handleSelectCanvasElement('text')}
+                    className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${
+                      selectedElement === 'text'
+                        ? 'bg-[#D4AF37] text-[#0B0D11]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
                   >
-                    <ImageIcon className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>Galería / Videos</span>
+                    Texto
                   </button>
+                  {draft.mediaUrl && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCanvasElement('media')}
+                      className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${
+                        selectedElement === 'media'
+                          ? 'bg-[#D4AF37] text-[#0B0D11]'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Imagen
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setActiveTab('gemini')}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/35 text-xs font-semibold text-[#E5C158] flex items-center gap-1.5 whitespace-nowrap"
+                    onClick={() => handleSelectCanvasElement('background')}
+                    className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-colors ${
+                      selectedElement === 'background'
+                        ? 'bg-[#D4AF37] text-[#0B0D11]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
                   >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    <span>Crear imagen con Gemini</span>
+                    Fondo
                   </button>
                 </div>
-                {(draft.mediaUrl || draft.backgroundImageUrl) && (
-                  <div className="flex items-center gap-3 text-xs">
-                    {draft.mediaUrl && (
-                      <button
-                        type="button"
-                        onClick={() => patchDraft({ mediaUrl: '', mediaType: 'none' })}
-                        className="text-slate-400 hover:text-red-300 whitespace-nowrap"
-                      >
-                        Quitar media
-                      </button>
-                    )}
-                    {draft.backgroundImageUrl && (
-                      <button
-                        type="button"
-                        onClick={() => patchDraft({ backgroundImageUrl: '' })}
-                        className="text-slate-400 hover:text-red-300 whitespace-nowrap"
-                      >
-                        Quitar fondo
-                      </button>
-                    )}
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    layerFocus === 'background'
+                      ? patchDesign({ lockBg: !design.lockBg })
+                      : layerFocus === 'media'
+                      ? patchDesign({ lockMedia: !design.lockMedia })
+                      : patchDesign({ lockText: !design.lockText })
+                  }
+                  className="hover:text-white flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 rounded-md border border-white/10 bg-[#0B0D11]"
+                >
+                  {activeLayerLocked ? (
+                    <>
+                      <Lock className="w-3 h-3 text-amber-300" />
+                      <span>Desbloquear</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3 h-3" />
+                      <span>Bloquear</span>
+                    </>
+                  )}
+                </button>
               </div>
             )}
           </div>
 
-          {/* Quick 1-click Template Switcher */}
+          {draft ? (
+            <div className="rounded-xl overflow-hidden border border-white/15 shadow-2xl">
+              <SlideCanvas
+                slide={draft}
+                interactive
+                selectedElement={selectedElement}
+                onSelectElement={handleSelectCanvasElement}
+                showGrid={showGrid}
+                onChangeTextOffset={(x, y) => patchDraft({ textOffsetX: x, textOffsetY: y })}
+                onChangeDesign={patchDesign}
+              />
+            </div>
+          ) : (
+            <div className="aspect-video rounded-xl bg-[#0B0D11] border border-white/10 flex items-center justify-center text-sm text-slate-500">
+              Crea o selecciona una diapositiva para comenzar a diseñar.
+            </div>
+          )}
+
+          {/* Direct Canvas Action Strip */}
           {draft && (
-            <div className="bg-[#12161E] border border-white/10 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Diseño rápido de esta diapositiva
-                </span>
-                <span className="text-[11px] text-slate-500">1 clic para cambiar formato</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {SLIDE_TEMPLATES.map((tpl) => {
-                  const active = draft.template === tpl.id;
-                  return (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
+              {selectedElement === 'background' ? (
+                hasVisualBackground ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[#E5C158] font-medium whitespace-nowrap">
+                      Fondo: arrastra en pantalla
+                    </span>
+                    <div className="inline-flex items-center rounded-lg bg-[#0B0D11] border border-white/10 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDesign({
+                            bgScale: Number(Math.max(0.4, (design.bgScale ?? 1) - 0.1).toFixed(2)),
+                          })
+                        }
+                        title="Alejar fondo"
+                        className="px-2 min-h-[30px] text-slate-200 hover:bg-white/10 font-mono-ui"
+                      >
+                        -
+                      </button>
+                      <span className="px-1.5 font-mono-ui text-slate-300 tabular-nums">
+                        {Math.round((design.bgScale ?? 1) * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDesign({
+                            bgScale: Number(Math.min(2.2, (design.bgScale ?? 1) + 0.1).toFixed(2)),
+                          })
+                        }
+                        title="Acercar fondo"
+                        className="px-2 min-h-[30px] text-slate-200 hover:bg-white/10 font-mono-ui"
+                      >
+                        +
+                      </button>
+                    </div>
                     <button
-                      key={tpl.id}
+                      type="button"
+                      onClick={() =>
+                        patchDesign({
+                          bgFit: (design.bgFit ?? 'cover') === 'cover' ? 'contain' : 'cover',
+                        })
+                      }
+                      className="min-h-[30px] px-2.5 rounded-lg bg-[#0B0D11] border border-white/10 hover:border-[#D4AF37] text-slate-200 whitespace-nowrap"
+                    >
+                      {(design.bgFit ?? 'cover') === 'cover' ? 'Ver fondo completo' : 'Llenar 16:9'}
+                    </button>
+                    {draft.backgroundImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiTargetSlot('background');
+                          startEditingImageWithGemini(
+                            draft.backgroundImageUrl,
+                            draft.title || 'Fondo de diapositiva',
+                            'Fondo 16:9'
+                          );
+                        }}
+                        className="min-h-[30px] px-2.5 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 hover:bg-[#D4AF37]/25 text-[#E5C158] flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        <span>Editar fondo IA</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchDesign({
+                          bgScale: 1,
+                          bgOffsetX: 0,
+                          bgOffsetY: 0,
+                          bgFit: 'cover',
+                          bgBlur: 0,
+                          bgOverlayOpacity: 0.45,
+                        })
+                      }
+                      className="min-h-[30px] px-2 rounded-lg bg-white/6 hover:bg-white/12 text-slate-300 flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Restablecer</span>
+                    </button>
+                    <button
                       type="button"
                       onClick={() =>
                         patchDraft({
-                          template: tpl.id,
-                          mediaType: tpl.id === 'fullscreen_video' ? 'video' : draft.mediaType,
+                          backgroundImageUrl: '',
+                          design: {
+                            ...(draft.design || {}),
+                            backgroundVideoUrl: '',
+                            bgScale: 1,
+                            bgOffsetX: 0,
+                            bgOffsetY: 0,
+                          },
                         })
                       }
-                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-medium leading-tight transition-colors ${
-                        active
-                          ? 'bg-[#D4AF37]/18 border-[#D4AF37] text-[#E5C158]'
-                          : 'bg-[#0B0D11] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
-                      }`}
+                      className="min-h-[30px] px-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-200 whitespace-nowrap"
                     >
-                      {tpl.label}
+                      Quitar fondo
                     </button>
-                  );
-                })}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-400">
+                      Elige una imagen, color o degradado en la pestaña Fondos para personalizar esta pantalla.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('backgrounds')}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#E5C158] whitespace-nowrap"
+                    >
+                      Abrir Fondos
+                    </button>
+                  </div>
+                )
+              ) : selectedElement === 'media' && draft.mediaUrl ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[#E5C158] font-medium whitespace-nowrap">
+                    Imagen:
+                  </span>
+                  <div className="inline-flex items-center rounded-lg bg-[#0B0D11] border border-white/10 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchDesign({
+                          mediaScale: Number(Math.max(0.4, (design.mediaScale ?? 1) - 0.1).toFixed(2)),
+                        })
+                      }
+                      title="Reducir escala para ver más contexto"
+                      className="px-2 min-h-[30px] text-slate-200 hover:bg-white/10 font-mono-ui"
+                    >
+                      -
+                    </button>
+                    <span className="px-1.5 font-mono-ui text-slate-300 tabular-nums">
+                      {Math.round((design.mediaScale ?? 1) * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchDesign({
+                          mediaScale: Number(Math.min(2.2, (design.mediaScale ?? 1) + 0.1).toFixed(2)),
+                        })
+                      }
+                      title="Aumentar escala"
+                      className="px-2 min-h-[30px] text-slate-200 hover:bg-white/10 font-mono-ui"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchDesign({
+                        mediaFit: effectiveMediaFit === 'contain' ? 'cover' : 'contain',
+                        mediaScale: 1,
+                        mediaOffsetX: 0,
+                        mediaOffsetY: 0,
+                      })
+                    }
+                    className="min-h-[30px] px-2.5 rounded-lg bg-[#0B0D11] border border-white/10 hover:border-[#D4AF37] text-slate-200 whitespace-nowrap"
+                  >
+                    {effectiveMediaFit === 'contain' ? 'Llenar marco' : 'Ver completa (más contexto)'}
+                  </button>
+                  {!mediaIsVideo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiTargetSlot('media');
+                        startEditingImageWithGemini(
+                          draft.mediaUrl,
+                          draft.title || 'Imagen de diapositiva',
+                          'Imagen principal'
+                        );
+                      }}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 hover:bg-[#D4AF37]/25 text-[#E5C158] flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      <span>Editar imagen IA</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <span className="text-slate-400">
+                  Haz clic sobre texto, imagen o fondo en la pantalla para mover, escalar o rotar directamente.
+                </span>
+              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onDuplicateSlide(draft)}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Duplicar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteSlide(draft.id)}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-200 flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Eliminar</span>
+                </button>
               </div>
             </div>
           )}
         </div>
 
-        {/* Column 3: Wide, Easy-to-Use 4-Tab Studio Menu */}
-        <div className="xl:col-span-5 bg-[#12161E] border border-white/10 rounded-2xl p-4 space-y-4 max-h-[760px] overflow-y-auto">
-          {!draft ? (
-            <p className="text-xs text-slate-500 py-10 text-center">
-              Selecciona una diapositiva para abrir el menú completo de edición.
-            </p>
-          ) : (
-            <>
-              {/* 4-Tab Segmented Studio Menu */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-xl bg-[#0B0D11] border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('text')}
-                  className={`min-h-[40px] px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                    activeTab === 'text'
-                      ? 'bg-[#D4AF37] text-[#0B0D11]'
-                      : 'text-slate-300 hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  <TypeIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span>Texto</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('gallery')}
-                  className={`min-h-[40px] px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                    activeTab === 'gallery'
-                      ? 'bg-[#D4AF37] text-[#0B0D11]'
-                      : 'text-slate-300 hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 shrink-0" />
-                  <span>Galería/Video</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('gemini')}
-                  className={`min-h-[40px] px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                    activeTab === 'gemini'
-                      ? 'bg-[#D4AF37] text-[#0B0D11]'
-                      : 'text-slate-300 hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>IA Gemini</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('style')}
-                  className={`min-h-[40px] px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                    activeTab === 'style'
-                      ? 'bg-[#D4AF37] text-[#0B0D11]'
-                      : 'text-slate-300 hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  <Palette className="w-3.5 h-3.5 shrink-0" />
-                  <span>Estilo</span>
-                </button>
-              </div>
+        {/* ZONA DERECHA: CABINA DEL PREDICADOR (5/12 width on desktop, priority on mobile when toggled) */}
+        <div
+          className={`lg:col-span-5 ${
+            mobileWorkspaceView === 'editor' ? 'hidden lg:block' : 'block'
+          }`}
+        >
+          <PreacherCabinPanel
+            presentation={presentation}
+            slides={sortedSlides}
+            currentSlide={draft}
+            currentIndex={activeSlideIndex >= 0 ? activeSlideIndex : 0}
+            activeSession={activeSession}
+            activeSessionPin={activeSessionPin}
+            onSelectSlide={(id) => setSelectedSlideId(id)}
+            onUpdateSlideCabin={patchSpeakerCabin}
+            onUpdatePresentation={onUpdatePresentation}
+            onSyncSessionSlideIndex={(nextIdx) => {
+              onUpdateActiveSession?.({ currentSlideIndex: nextIdx });
+            }}
+            onStartProjection={onStartProjection}
+            onOpenPreacherView={onOpenPreacherView}
+          />
+        </div>
+      </div>
 
-              {/* TAB 1: TEXT & SCRIPTURE */}
-              {activeTab === 'text' && (
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Título principal
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.title}
-                      onChange={(e) => patchDraft({ title: e.target.value })}
-                      maxLength={300}
-                      placeholder="Título claro para proyectar..."
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-white focus:outline-none focus:border-[#D4AF37]"
-                    />
+      {/* ZONA INFERIOR: MENÚ CENTRAL DE EDICIÓN (6 PESTAÑAS CONTEXTUALES) */}
+      <div className="bg-[#12161E] border border-white/10 rounded-2xl p-4 space-y-4">
+        {!draft ? (
+          <p className="text-xs text-slate-500 py-6 text-center">
+            Selecciona o agrega una diapositiva para habilitar las herramientas de edición.
+          </p>
+        ) : (
+          <>
+            {/* 6-Tab Central Navigation */}
+            <div className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[#0B0D11] border border-white/10 overflow-x-auto">
+              {(
+                [
+                  { id: 'text', label: 'Texto', icon: TypeIcon },
+                  { id: 'media', label: 'Imágenes y Videos', icon: Film },
+                  { id: 'styles', label: 'Estilos', icon: Palette },
+                  { id: 'layers', label: 'Posición y Capas', icon: Layers },
+                  { id: 'backgrounds', label: 'Fondos', icon: Sun },
+                  { id: 'ai', label: 'Inteligencia Artificial', icon: Sparkles },
+                ] as const
+              ).map((t) => {
+                const Icon = t.icon;
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setActiveTab(t.id)}
+                    className={`flex-1 min-w-fit min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#D4AF37] text-[#0B0D11]'
+                        : 'text-slate-300 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* TAB 1: TEXTO */}
+            {activeTab === 'text' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Text Content Inputs */}
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">
+                        Título principal
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.title}
+                        onChange={(e) => patchDraft({ title: e.target.value })}
+                        maxLength={300}
+                        placeholder="Título claro para proyectar..."
+                        className="w-full h-11 px-3.5 py-0 rounded-xl bg-[#0B0D11] border border-white/12 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">
+                        Subtítulo o encabezado
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.subtitle}
+                        onChange={(e) => patchDraft({ subtitle: e.target.value })}
+                        maxLength={400}
+                        placeholder="Ej. Serie · Conferencia"
+                        className="w-full h-11 px-3.5 py-0 rounded-xl bg-[#0B0D11] border border-white/12 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Subtítulo o contexto
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.subtitle}
-                      onChange={(e) => patchDraft({ subtitle: e.target.value })}
-                      maxLength={400}
-                      placeholder="Ej. Serie: Fe que transforma · Punto 1"
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-white focus:outline-none focus:border-[#D4AF37]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
                       Texto explicativo / Cuerpo
                     </label>
                     <textarea
-                      rows={4}
+                      rows={2}
                       value={draft.body}
                       onChange={(e) => patchDraft({ body: e.target.value })}
                       maxLength={4000}
-                      placeholder="Escribe ideas clave breves y legibles para toda la congregación..."
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-relaxed text-white focus:outline-none focus:border-[#D4AF37]"
+                      placeholder="Contenido breve y legible para toda la congregación..."
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-relaxed text-white focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
 
-                  <div className="pt-3 border-t border-white/10 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-medium text-slate-300">
-                        Referencia bíblica (siempre visible al proyectar)
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-medium text-slate-300">
+                          Referencia bíblica
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setShowQuickBibleModal(true)}
+                          className="text-[11px] font-medium text-[#E5C158] hover:underline"
+                        >
+                          Buscar versículo
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={draft.scriptureRef}
+                        onChange={(e) => patchDraft({ scriptureRef: e.target.value })}
+                        placeholder="Ej. Lucas 2:41-49"
+                        maxLength={200}
+                        className="w-full h-11 px-3.5 py-0 rounded-xl bg-[#0B0D11] border border-white/12 text-sm text-[#E5C158] focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">
+                        Agregar texto adicional en pantalla
                       </label>
+                      <input
+                        type="text"
+                        value={design.extraNotesText ?? ''}
+                        onChange={(e) => patchDesign({ extraNotesText: e.target.value })}
+                        maxLength={220}
+                        placeholder="Llamado breve, fecha o pie de diapositiva..."
+                        className="w-full h-11 px-3.5 py-0 rounded-xl bg-[#0B0D11] border border-white/12 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-medium text-slate-300">
+                        Texto del versículo (visible en la diapositiva)
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setShowQuickBibleModal(true)}
+                          className="text-[11px] font-medium text-[#E5C158] hover:underline"
+                        >
+                          Elegir de la Biblia
+                        </button>
+                        {(draft.scriptureText || draft.scriptureRef) && (
+                          <button
+                            type="button"
+                            onClick={() => patchDraft({ scriptureText: '', scriptureRef: '' })}
+                            className="text-[11px] text-slate-400 hover:text-red-300"
+                          >
+                            Quitar versículo
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={draft.scriptureText}
+                      onChange={(e) => patchDraft({ scriptureText: e.target.value })}
+                      maxLength={3000}
+                      placeholder="Escribe o busca un versículo para mostrarlo directamente sobre esta diapositiva..."
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#0B0D11] border border-white/12 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                </div>
+
+                {/* Typography & Visual Text Styling */}
+                <div className="lg:col-span-5 bg-[#0B0D11] border border-white/10 rounded-xl p-3.5 space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Tipografía</label>
+                      <select
+                        value={draft.fontFamily}
+                        onChange={(e) => patchDraft({ fontFamily: e.target.value })}
+                        className="w-full h-10 px-2.5 rounded-lg bg-[#12161E] border border-white/12 text-xs text-white"
+                      >
+                        <option value="sans">Moderna (Plus Jakarta)</option>
+                        <option value="serif">Editorial (Cormorant)</option>
+                        <option value="mono">Monoespacio</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Tamaño base</label>
+                      <select
+                        value={draft.fontSize}
+                        onChange={(e) => patchDraft({ fontSize: e.target.value as SlideFontSize })}
+                        className="w-full h-10 px-2.5 rounded-lg bg-[#12161E] border border-white/12 text-xs text-white"
+                      >
+                        <option value="sm">Pequeño</option>
+                        <option value="md">Mediano</option>
+                        <option value="lg">Grande</option>
+                        <option value="xl">Extra Grande</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Bold / Italic / Alignment */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={onOpenBiblePicker}
-                        className="text-xs font-medium text-[#E5C158] hover:underline whitespace-nowrap"
+                        onClick={() => patchDesign({ bold: !design.bold })}
+                        title="Negrita"
+                        className={`w-9 h-9 rounded-lg border flex items-center justify-center ${
+                          design.bold
+                            ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] border-white/12 text-slate-300 hover:text-white'
+                        }`}
                       >
-                        Buscar versículo
+                        <Bold className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => patchDesign({ italic: !design.italic })}
+                        title="Cursiva"
+                        className={`w-9 h-9 rounded-lg border flex items-center justify-center ${
+                          design.italic
+                            ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] border-white/12 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Italic className="w-4 h-4" />
                       </button>
                     </div>
-                    <input
-                      type="text"
-                      value={draft.scriptureRef}
-                      onChange={(e) => patchDraft({ scriptureRef: e.target.value })}
-                      placeholder="Ej. Juan 3:16 (RVR1909)"
-                      maxLength={200}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-[#E5C158] focus:outline-none focus:border-[#D4AF37]"
-                    />
 
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { id: 'left', icon: AlignLeft, label: 'Izquierda' },
+                          { id: 'center', icon: AlignCenter, label: 'Centro' },
+                          { id: 'right', icon: AlignRight, label: 'Derecha' },
+                        ] as const
+                      ).map((al) => {
+                        const Icon = al.icon;
+                        const active = design.textAlign === al.id;
+                        return (
+                          <button
+                            key={al.id}
+                            type="button"
+                            onClick={() => patchDesign({ textAlign: al.id })}
+                            title={`Alinear a ${al.label}`}
+                            className={`w-9 h-9 rounded-lg border flex items-center justify-center ${
+                              active
+                                ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                                : 'bg-[#12161E] border-white/12 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Text Color */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {TEXT_COLORS.map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        onClick={() => patchDraft({ textColor: c.hex })}
+                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 ${
+                          draft.textColor === c.hex
+                            ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-white'
+                            : 'border-white/12 bg-[#12161E] text-slate-300'
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-white/25"
+                          style={{ backgroundColor: c.hex }}
+                        />
+                        <span>{c.label}</span>
+                      </button>
+                    ))}
+                    <input
+                      type="color"
+                      value={draft.textColor}
+                      onChange={(e) => patchDraft({ textColor: e.target.value })}
+                      title="Color personalizado"
+                      className="w-8 h-8 rounded bg-transparent cursor-pointer border border-white/15"
+                    />
+                  </div>
+
+                  {/* Shadow / Outline / Spacing */}
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Texto del versículo
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={draft.scriptureText}
-                        onChange={(e) => patchDraft({ scriptureText: e.target.value })}
-                        maxLength={3000}
-                        placeholder="Pega o escribe el pasaje bíblico..."
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-relaxed text-white focus:outline-none focus:border-[#D4AF37]"
+                      <label className="block text-[11px] text-slate-400 mb-1">Sombra</label>
+                      <select
+                        value={design.textShadow ?? 'soft'}
+                        onChange={(e) =>
+                          patchDesign({ textShadow: e.target.value as SlideDesignConfig['textShadow'] })
+                        }
+                        className="w-full h-9 px-2 rounded-lg bg-[#12161E] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="none">Ninguna</option>
+                        <option value="soft">Suave</option>
+                        <option value="strong">Fuerte</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Contorno</label>
+                      <select
+                        value={design.textOutline ?? 'none'}
+                        onChange={(e) =>
+                          patchDesign({ textOutline: e.target.value as SlideDesignConfig['textOutline'] })
+                        }
+                        className="w-full h-9 px-2 rounded-lg bg-[#12161E] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="none">Ninguno</option>
+                        <option value="subtle">Sutil</option>
+                        <option value="bold">Marcado</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Espaciado</label>
+                      <select
+                        value={design.textSpacing ?? 'normal'}
+                        onChange={(e) =>
+                          patchDesign({ textSpacing: e.target.value as SlideDesignConfig['textSpacing'] })
+                        }
+                        className="w-full h-9 px-2 rounded-lg bg-[#12161E] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="tight">Compacto</option>
+                        <option value="normal">Normal</option>
+                        <option value="wide">Amplio</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Opacity & Scale Sliders */}
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <span>Transparencia</span>
+                        <span className="font-mono-ui">{Math.round((design.textOpacity ?? 1) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={1}
+                        step={0.05}
+                        value={design.textOpacity ?? 1}
+                        onChange={(e) => patchDesign({ textOpacity: Number(e.target.value) })}
+                        className="w-full accent-[#D4AF37]"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                        <span>Escala libre</span>
+                        <span className="font-mono-ui">{(design.textScale ?? 1).toFixed(2)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={1.65}
+                        step={0.05}
+                        value={design.textScale ?? 1}
+                        onChange={(e) => patchDesign({ textScale: Number(e.target.value) })}
+                        className="w-full accent-[#D4AF37]"
                       />
                     </div>
                   </div>
                 </div>
-              )}
+              </div>
+            )}
 
-              {/* TAB 2: GALLERY IMAGES & VIDEOS */}
-              {activeTab === 'gallery' && (
-                <div className="space-y-4">
-                  {/* Direct upload from iPhone / Android / PC gallery */}
-                  <div className="bg-[#0B0D11] border border-white/10 rounded-xl p-3.5 space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-semibold text-white">
-                          Subir desde galería del dispositivo
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          Fotos (JPG, PNG, WebP) o Videos (MP4, WebM, MOV)
-                        </p>
-                      </div>
-                      <select
-                        value={uploadTarget}
-                        onChange={(e) => setUploadTarget(e.target.value as 'media' | 'background')}
-                        aria-label="Destino de imagen subida"
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#12161E] border border-white/12 text-xs leading-normal text-slate-200"
+            {/* TAB 2: IMÁGENES Y VIDEOS */}
+            {activeTab === 'media' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Left: Active Media Layers, Upload, Adjustments & Filters */}
+                <div className="lg:col-span-5 space-y-3">
+                  {/* Active Layers Cards */}
+                  <div className="bg-[#0B0D11] border border-white/10 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">
+                        Subir o reemplazar archivo
+                      </span>
+                      {draft.mediaType === 'image' && draft.mediaUrl && draft.backgroundImageUrl && (
+                        <button
+                          type="button"
+                          onClick={handleSwapSlideImages}
+                          className="text-[11px] font-medium text-[#E5C158] hover:underline flex items-center gap-1"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                          <span>Intercambiar capas</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setUploadTarget('media')}
+                        className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                          uploadTarget === 'media'
+                            ? 'bg-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] text-slate-300 border border-white/10'
+                        }`}
                       >
-                        <option value="media">Colocar como foto o video</option>
-                        <option value="background">Colocar como fondo 16:9</option>
-                      </select>
+                        Imagen principal / Video
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUploadTarget('background')}
+                        className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                          uploadTarget === 'background'
+                            ? 'bg-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] text-slate-300 border border-white/10'
+                        }`}
+                      >
+                        Imagen de fondo 16:9
+                      </button>
                     </div>
 
                     <input
@@ -1062,102 +2135,313 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                       onChange={handleDeviceGalleryUpload}
                       className="hidden"
                     />
-                    <button
-                      type="button"
-                      disabled={uploading}
-                      onClick={() => deviceUploadRef.current?.click()}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[#E5C158] disabled:opacity-60"
-                    >
-                      {uploading ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Subiendo... {uploadProgress ?? 0}%</span>
-                        </>
-                      ) : (
-                        <>
-                          <Upload className="w-4 h-4" />
-                          <span>Elegir foto o video de mi galería</span>
-                        </>
-                      )}
-                    </button>
-
-                    {uploadError && (
-                      <p className="text-xs text-red-300 leading-relaxed">{uploadError}</p>
-                    )}
-                  </div>
-
-                  {/* Direct Video / Image URL & Auto-Play */}
-                  <div className="space-y-2.5 pt-2 border-t border-white/10">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-slate-300">
-                        Enlace directo de video MP4 o imagen
-                      </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => deviceUploadRef.current?.click()}
+                        className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#E5C158] disabled:opacity-60"
+                      >
+                        {uploading ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Subiendo {uploadProgress ?? 0}%</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="w-4 h-4" />
+                            <span>Subir foto o video</span>
+                          </>
+                        )}
+                      </button>
                       <button
                         type="button"
                         onClick={onOpenMediaPicker}
-                        className="text-xs text-[#E5C158] hover:underline whitespace-nowrap"
+                        className="min-h-[40px] px-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs text-white whitespace-nowrap"
                       >
-                        Abrir biblioteca completa
+                        Biblioteca
                       </button>
                     </div>
-                    <input
-                      type="text"
-                      value={draft.mediaUrl}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const looksVideo =
-                          /\.(mp4|webm|mov)(\?|$)/i.test(val) || draft.template === 'fullscreen_video';
-                        patchDraft({
-                          mediaUrl: val,
-                          mediaType: val ? (looksVideo ? 'video' : 'image') : 'none',
-                        });
-                      }}
-                      placeholder="https://... (foto o video MP4)"
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-xs font-mono-ui leading-normal text-slate-200 focus:outline-none focus:border-[#D4AF37]"
-                    />
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    {uploadError && <p className="text-xs text-red-300">{uploadError}</p>}
+
+                    {/* Active Media Quick Actions */}
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      {draft.mediaUrl && (
+                        <div className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-[#12161E] border border-white/10">
+                          <span className="text-[11px] text-slate-200 truncate">
+                            {mediaIsVideo ? 'Video principal' : 'Imagen principal'}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {!mediaIsVideo && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  startEditingImageWithGemini(
+                                    draft.mediaUrl,
+                                    draft.title || 'Imagen principal',
+                                    'Imagen principal'
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#D4AF37]/20 text-[10px] font-semibold text-[#E5C158]"
+                              >
+                                IA
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => patchDraft({ mediaUrl: '', mediaType: 'none' })}
+                              className="p-1 text-slate-400 hover:text-red-300"
+                              aria-label="Quitar media principal"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {draft.backgroundImageUrl && (
+                        <div className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-[#12161E] border border-white/10">
+                          <span className="text-[11px] text-slate-200 truncate">Fondo 16:9</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                startEditingImageWithGemini(
+                                  draft.backgroundImageUrl,
+                                  draft.title || 'Fondo de diapositiva',
+                                  'Fondo 16:9'
+                                )
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#D4AF37]/20 text-[10px] font-semibold text-[#E5C158]"
+                            >
+                              IA
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => patchDraft({ backgroundImageUrl: '' })}
+                              className="p-1 text-slate-400 hover:text-red-300"
+                              aria-label="Quitar fondo"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Direct URL & Video Playback */}
+                    <div className="space-y-2 pt-1 border-t border-white/10">
+                      <input
+                        type="text"
+                        value={draft.mediaUrl}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          patchDraft({
+                            mediaUrl: val,
+                            mediaType: resolveMediaTypeForTemplate(draft.template, val, draft.mediaType),
+                          });
+                        }}
+                        placeholder="Enlace directo MP4 o imagen..."
+                        className="w-full h-9 px-3 rounded-lg bg-[#12161E] border border-white/12 text-xs font-mono-ui text-slate-200 focus:outline-none focus:border-[#D4AF37]"
+                      />
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={draft.autoPlayVideo}
                           onChange={(e) => patchDraft({ autoPlayVideo: e.target.checked })}
-                          className="w-4 h-4 accent-[#D4AF37] rounded"
+                          className="w-3.5 h-3.5 accent-[#D4AF37] rounded"
                         />
                         <span>Reproducir video automáticamente al proyectar</span>
                       </label>
-                      {draft.mediaType === 'video' && draft.mediaUrl && (
-                        <span className="text-[11px] font-mono-ui text-emerald-300 flex items-center gap-1">
-                          <Video className="w-3.5 h-3.5" />
-                          Video activo
-                        </span>
-                      )}
                     </div>
                   </div>
 
-                  {/* Integrated Searchable Gallery Grid */}
-                  <div className="space-y-2.5 pt-2 border-t border-white/10">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-200">
-                        Galería y recursos guardados
+                  {/* Image Adjustments, Crop/Fit, Filters */}
+                  <div className="bg-[#0B0D11] border border-white/10 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white">
+                        Ajustes de imagen, color y filtros
                       </span>
-                      <span className="text-[11px] text-slate-500 tabular-nums">
-                        {filteredGallery.length} elementos
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDesign({
+                            mediaScale: 1,
+                            mediaOffsetX: 0,
+                            mediaOffsetY: 0,
+                            mediaRotation: 0,
+                            mediaBrightness: 100,
+                            mediaContrast: 100,
+                            mediaSaturation: 100,
+                            mediaTemperature: 0,
+                            mediaOpacity: 1,
+                            mediaFilter: 'none',
+                          })
+                        }
+                        className="text-[11px] text-[#E5C158] hover:underline"
+                      >
+                        Restablecer
+                      </button>
                     </div>
 
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDesign({
+                            mediaFit: 'contain',
+                            mediaScale: 1,
+                            mediaOffsetX: 0,
+                            mediaOffsetY: 0,
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap ${
+                          effectiveMediaFit === 'contain'
+                            ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        Ver más contexto (Completa)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => patchDesign({ mediaFit: 'cover' })}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap ${
+                          effectiveMediaFit === 'cover'
+                            ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        Llenar marco (Recortar)
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[11px]">
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Escala</span>
+                          <span className="font-mono-ui">{(design.mediaScale ?? 1).toFixed(2)}x</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.4}
+                          max={2.2}
+                          step={0.05}
+                          value={design.mediaScale ?? 1}
+                          onChange={(e) => patchDesign({ mediaScale: Number(e.target.value) })}
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Brillo</span>
+                          <span className="font-mono-ui">{design.mediaBrightness ?? 100}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={50}
+                          max={150}
+                          step={5}
+                          value={design.mediaBrightness ?? 100}
+                          onChange={(e) => patchDesign({ mediaBrightness: Number(e.target.value) })}
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Contraste</span>
+                          <span className="font-mono-ui">{design.mediaContrast ?? 100}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={50}
+                          max={160}
+                          step={5}
+                          value={design.mediaContrast ?? 100}
+                          onChange={(e) => patchDesign({ mediaContrast: Number(e.target.value) })}
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Saturación</span>
+                          <span className="font-mono-ui">{design.mediaSaturation ?? 100}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={180}
+                          step={5}
+                          value={design.mediaSaturation ?? 100}
+                          onChange={(e) => patchDesign({ mediaSaturation: Number(e.target.value) })}
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Temperatura</span>
+                          <span className="font-mono-ui">{design.mediaTemperature ?? 0}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-40}
+                          max={40}
+                          step={5}
+                          value={design.mediaTemperature ?? 0}
+                          onChange={(e) => patchDesign({ mediaTemperature: Number(e.target.value) })}
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Opacidad</span>
+                          <span className="font-mono-ui">{Math.round((design.mediaOpacity ?? 1) * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.15}
+                          max={1}
+                          step={0.05}
+                          value={design.mediaOpacity ?? 1}
+                          onChange={(e) => patchDesign({ mediaOpacity: Number(e.target.value) })}
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {MEDIA_FILTERS.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => patchDesign({ mediaFilter: f.id })}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                            (design.mediaFilter ?? 'none') === f.id
+                              ? 'bg-[#D4AF37] text-[#0B0D11]'
+                              : 'bg-[#12161E] text-slate-300 border border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right: Searchable Gallery Grid */}
+                <div className="lg:col-span-7 bg-[#0B0D11] border border-white/10 rounded-xl p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={gallerySearch}
                         onChange={(e) => setGallerySearch(e.target.value)}
                         placeholder="Buscar foto, video o fondo..."
-                        className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-[#0B0D11] border border-white/12 text-xs leading-normal text-white focus:outline-none focus:border-[#D4AF37]"
+                        className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#12161E] border border-white/12 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
                       />
                     </div>
-
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex items-center gap-1">
                       {(
                         [
                           { id: 'all', label: 'Todos' },
@@ -1170,481 +2454,187 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                           key={f.id}
                           type="button"
                           onClick={() => setGalleryFilter(f.id)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap ${
                             galleryFilter === f.id
                               ? 'bg-[#D4AF37] text-[#0B0D11]'
-                              : 'bg-[#0B0D11] text-slate-300 border border-white/10 hover:text-white'
+                              : 'bg-[#12161E] text-slate-300 border border-white/10'
                           }`}
                         >
                           {f.label}
                         </button>
                       ))}
                     </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
-                      {filteredGallery.map((item) => (
-                        <div
-                          key={item.id}
-                          className="rounded-xl overflow-hidden bg-[#0B0D11] border border-white/10 flex flex-col"
-                        >
-                          <div className="aspect-video bg-black relative overflow-hidden">
-                            {item.mediaType === 'video' ? (
-                              <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 gap-1">
-                                <Film className="w-6 h-6 text-[#D4AF37]" />
-                                <span className="text-[10px] text-slate-400">Video</span>
-                              </div>
-                            ) : (
-                              <img
-                                src={item.downloadUrl}
-                                alt={item.name}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            )}
-                          </div>
-                          <div className="p-2 space-y-1.5">
-                            <p className="text-[11px] font-medium text-white truncate">
-                              {item.name}
-                            </p>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => applyMediaToSlide(item, 'media')}
-                                className="flex-1 min-h-[30px] px-2 py-1 rounded-lg bg-white/10 hover:bg-[#D4AF37] hover:text-[#0B0D11] text-[11px] font-medium text-white transition-colors whitespace-nowrap"
-                              >
-                                {item.mediaType === 'video' ? 'Poner video' : 'Insertar'}
-                              </button>
-                              {item.mediaType === 'image' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => applyMediaToSlide(item, 'background')}
-                                    className="min-h-[30px] px-2 py-1 rounded-lg bg-white/6 hover:bg-white/15 text-[11px] text-slate-300 whitespace-nowrap"
-                                  >
-                                    Fondo
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      startEditingImageWithGemini(item.downloadUrl, item.name, item.name)
-                                    }
-                                    title="Editar esta imagen con Gemini manteniendo su contexto"
-                                    className="min-h-[30px] px-2 py-1 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/30 text-[11px] text-[#E5C158] whitespace-nowrap"
-                                  >
-                                    IA
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
                   </div>
-                </div>
-              )}
 
-              {/* TAB 3: GEMINI AI IMAGE STUDIO */}
-              {activeTab === 'gemini' && (() => {
-                const activeSlideImg =
-                  draft.mediaType === 'image' && draft.mediaUrl
-                    ? draft.mediaUrl
-                    : draft.backgroundImageUrl;
-                const threadVersions = referenceImage
-                  ? generatedHistory
-                      .filter((g) => g.rootUrl === referenceImage.rootUrl)
-                      .slice()
-                      .reverse()
-                  : [];
-                const otherHistory = generatedHistory.filter(
-                  (g) => !referenceImage || g.rootUrl !== referenceImage.rootUrl
-                );
-
-                return (
-                  <form onSubmit={handleGenerateWithGemini} className="space-y-3.5">
-                    {/* Compact 1-line Header */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Wand2 className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                        <span className="text-sm font-semibold text-white truncate">
-                          {referenceImage ? 'Editar imagen con IA' : 'Crear imagen con IA'}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {referenceImage && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReferenceImage(null);
-                              setAiPrompt('');
-                              setAiError(null);
-                            }}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-medium text-slate-200 flex items-center gap-1 whitespace-nowrap"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Nueva</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setShowAiOptions((v) => !v)}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
-                            showAiOptions
-                              ? 'bg-[#D4AF37]/15 border-[#D4AF37]/50 text-[#E5C158]'
-                              : 'bg-[#0B0D11] border-white/12 text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
-                          <span>Ajustes</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Collapsible Settings */}
-                    {showAiOptions && (
-                      <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[#0B0D11] border border-white/10">
-                        <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Estilo</label>
-                          <select
-                            value={aiStyle}
-                            onChange={(e) => setAiStyle(e.target.value as typeof aiStyle)}
-                            className="w-full min-h-[38px] px-2 py-1.5 rounded-lg bg-[#121620] border border-white/12 text-xs text-white"
-                          >
-                            <option value="cinematic">Fotografía</option>
-                            <option value="minimalist">Minimalista</option>
-                            <option value="oil_painting">Óleo</option>
-                            <option value="illustration">Ilustración</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Formato</label>
-                          <select
-                            value={aiAspectRatio}
-                            onChange={(e) => setAiAspectRatio(e.target.value as typeof aiAspectRatio)}
-                            className="w-full min-h-[38px] px-2 py-1.5 rounded-lg bg-[#121620] border border-white/12 text-xs text-white"
-                          >
-                            <option value="16:9">16:9</option>
-                            <option value="4:3">4:3</option>
-                            <option value="1:1">1:1</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">Calidad</label>
-                          <select
-                            value={aiQuality}
-                            onChange={(e) => setAiQuality(e.target.value as typeof aiQuality)}
-                            className="w-full min-h-[38px] px-2 py-1.5 rounded-lg bg-[#121620] border border-white/12 text-xs text-white"
-                          >
-                            <option value="standard">Rápida (Bajo costo)</option>
-                            <option value="hd">Alta (Mayor costo)</option>
-                          </select>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Active Image Preview & Version Thread (no scrolling needed) */}
-                    {referenceImage ? (
-                      <div className="rounded-xl bg-[#0B0D11] border border-[#D4AF37]/40 p-2.5 space-y-2.5">
-                        <div className="aspect-video rounded-lg overflow-hidden bg-black relative">
-                          <img
-                            src={referenceImage.url}
-                            alt={referenceImage.label}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                          {aiGenerating && (
-                            <div className="absolute inset-0 bg-black/60 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-xs text-[#E5C158] font-medium">
-                              <Loader2 className="w-5 h-5 animate-spin" />
-                              <span>Aplicando cambio...</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-[260px] overflow-y-auto pr-1">
+                    {filteredGallery.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-xl overflow-hidden bg-[#12161E] border border-white/10 flex flex-col"
+                      >
+                        <div className="aspect-video bg-black relative overflow-hidden">
+                          {item.mediaType === 'video' ? (
+                            <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 gap-1">
+                              <Film className="w-5 h-5 text-[#D4AF37]" />
+                              <span className="text-[10px] text-slate-400">Video</span>
                             </div>
+                          ) : (
+                            <img
+                              src={item.downloadUrl}
+                              alt={item.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
                           )}
                         </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              applyMediaToSlide(
-                                {
-                                  downloadUrl: referenceImage.url,
-                                  mediaType: 'image',
-                                  name: referenceImage.label || 'Imagen IA',
-                                },
-                                'media'
-                              )
-                            }
-                            className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold hover:bg-[#E5C158] whitespace-nowrap"
-                          >
-                            Usar en diapositiva
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              applyMediaToSlide(
-                                {
-                                  downloadUrl: referenceImage.url,
-                                  mediaType: 'image',
-                                  name: referenceImage.label || 'Fondo IA',
-                                },
-                                'background'
-                              )
-                            }
-                            className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white whitespace-nowrap"
-                          >
-                            Usar como fondo
-                          </button>
-                        </div>
-
-                        {/* Version History Strip (v1, v2, v3...) */}
-                        {threadVersions.length > 1 && (
-                          <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-white/10">
-                            {threadVersions.map((ver, idx) => {
-                              const isActive = ver.url === referenceImage.url;
-                              return (
-                                <button
-                                  key={ver.id}
-                                  type="button"
-                                  onClick={() =>
-                                    startEditingImageWithGemini(
-                                      ver.url,
-                                      ver.prompt,
-                                      ver.prompt.slice(0, 70),
-                                      ver.rootUrl,
-                                      ver.historySteps
-                                    )
-                                  }
-                                  title={ver.prompt}
-                                  className={`relative w-14 aspect-video rounded-md overflow-hidden border shrink-0 transition-all ${
-                                    isActive
-                                      ? 'border-[#D4AF37] ring-1 ring-[#D4AF37]'
-                                      : 'border-white/15 opacity-70 hover:opacity-100'
-                                  }`}
-                                >
-                                  <img
-                                    src={ver.url}
-                                    alt={`Versión ${idx + 1}`}
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover"
-                                  />
-                                  <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[9px] font-semibold text-white">
-                                    v{idx + 1}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      activeSlideImg && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            startEditingImageWithGemini(
-                              activeSlideImg,
-                              draft.title || 'Imagen actual de la diapositiva',
-                              draft.title || 'Imagen actual de la diapositiva'
-                            )
-                          }
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0B0D11] hover:bg-white/8 border border-white/12 text-xs text-slate-200 flex items-center justify-center gap-2 transition-colors"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                          <span>Editar la imagen actual de esta diapositiva</span>
-                        </button>
-                      )
-                    )}
-
-                    {/* Prompt Input */}
-                    <div>
-                      <textarea
-                        ref={aiPromptRef}
-                        rows={2}
-                        value={aiPrompt}
-                        onChange={(e) => setAiPrompt(e.target.value)}
-                        placeholder={
-                          referenceImage
-                            ? '¿Qué quieres cambiar en esta imagen? (Conserva personaje y estilo automáticamente)'
-                            : 'Describe la imagen que deseas crear...'
-                        }
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-relaxed text-white focus:outline-none focus:border-[#D4AF37]"
-                      />
-                    </div>
-
-                    {/* 1-Click Quick Chips */}
-                    <div className="flex flex-wrap gap-1.5">
-                      {(referenceImage ? GEMINI_QUICK_EDITS : GEMINI_QUICK_IDEAS).map((item) => (
-                        <button
-                          key={item.label}
-                          type="button"
-                          onClick={() => setAiPrompt(item.prompt)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] text-slate-300 hover:text-white transition-colors"
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Daily Low-Cost Quota Counter (20/day max) */}
-                    <div className="rounded-xl bg-[#0B0D11] border border-white/10 px-3 py-2 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-300 font-medium">
-                          Modo bajo costo · Límite diario
-                        </span>
-                        <span
-                          className={`font-semibold tabular-nums ${
-                            imageQuota.remainingToday <= 0 ? 'text-red-300' : 'text-[#E5C158]'
-                          }`}
-                        >
-                          {imageQuota.usedToday} / {imageQuota.dailyLimit} imágenes hoy
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                        <div
-                          className={`h-full transition-all duration-300 ${
-                            imageQuota.remainingToday <= 0 ? 'bg-red-400' : 'bg-[#D4AF37]'
-                          }`}
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round((imageQuota.usedToday / Math.max(1, imageQuota.dailyLimit)) * 100)
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={aiGenerating || !aiPrompt.trim() || imageQuota.remainingToday <= 0}
-                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#E5C158] disabled:opacity-50"
-                    >
-                      {aiGenerating ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>
-                            {referenceImage ? 'Aplicando cambio...' : 'Creando imagen...'}
-                          </span>
-                        </>
-                      ) : imageQuota.remainingToday <= 0 ? (
-                        <span>Límite diario alcanzado ({imageQuota.dailyLimit}/{imageQuota.dailyLimit})</span>
-                      ) : (
-                        <>
-                          <Sparkles className="w-4 h-4" />
-                          <span>{referenceImage ? 'Aplicar cambio' : 'Crear imagen'}</span>
-                        </>
-                      )}
-                    </button>
-
-                    {aiError && (
-                      <div className="bg-red-500/12 border border-red-500/35 rounded-xl p-3 text-xs text-red-200 leading-relaxed">
-                        {aiError}
-                      </div>
-                    )}
-
-                    {/* Compact strip of previous images from other prompts */}
-                    {otherHistory.length > 0 && (
-                      <div className="pt-2 border-t border-white/10 space-y-2">
-                        <span className="block text-[11px] font-medium text-slate-400">
-                          Creaciones anteriores (clic para editar o aplicar)
-                        </span>
-                        <div className="grid grid-cols-3 gap-2">
-                          {otherHistory.slice(0, 6).map((item) => (
+                        <div className="p-1.5 space-y-1">
+                          <p className="text-[10px] font-medium text-white truncate">{item.name}</p>
+                          <div className="flex items-center gap-1">
                             <button
-                              key={item.id}
                               type="button"
                               onClick={() =>
-                                startEditingImageWithGemini(
-                                  item.url,
-                                  item.prompt,
-                                  item.prompt.slice(0, 70),
-                                  item.rootUrl,
-                                  item.historySteps
+                                applyMediaToSlide(
+                                  item,
+                                  item.mediaType === 'video' ? 'media' : uploadTarget
                                 )
                               }
-                              title={item.prompt}
-                              className="aspect-video rounded-lg overflow-hidden bg-black border border-white/12 hover:border-[#D4AF37] transition-colors"
+                              className="flex-1 min-h-[28px] px-1.5 rounded bg-[#D4AF37] hover:bg-[#E5C158] text-[10px] font-semibold text-[#0B0D11] whitespace-nowrap"
                             >
-                              <img
-                                src={item.url}
-                                alt={item.prompt}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
+                              {item.mediaType === 'video'
+                                ? 'Video'
+                                : uploadTarget === 'background'
+                                ? 'Fondo'
+                                : 'Principal'}
                             </button>
-                          ))}
+                            {item.mediaType === 'image' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyMediaToSlide(
+                                      item,
+                                      uploadTarget === 'background' ? 'media' : 'background'
+                                    )
+                                  }
+                                  className="min-h-[28px] px-1.5 rounded bg-white/8 hover:bg-white/15 text-[10px] text-slate-200"
+                                >
+                                  {uploadTarget === 'background' ? 'Princ.' : 'Fondo'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    startEditingImageWithGemini(item.downloadUrl, item.name, item.name)
+                                  }
+                                  className="min-h-[28px] px-1.5 rounded bg-[#D4AF37]/15 text-[10px] text-[#E5C158]"
+                                >
+                                  IA
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    )}
-                  </form>
-                );
-              })()}
-
-              {/* TAB 4: TYPOGRAPHY, COLORS & TRANSITIONS */}
-              {activeTab === 'style' && (
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Diseño predeterminado
-                    </label>
-                    <select
-                      value={draft.template}
-                      onChange={(e) => {
-                        const tpl = e.target.value as SlideTemplate;
-                        patchDraft({
-                          template: tpl,
-                          mediaType: tpl === 'fullscreen_video' ? 'video' : draft.mediaType,
-                        });
-                      }}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-white focus:outline-none focus:border-[#D4AF37]"
-                    >
-                      {SLIDE_TEMPLATES.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
+                    ))}
                   </div>
+                </div>
+              </div>
+            )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Tipografía
-                      </label>
-                      <select
-                        value={draft.fontFamily}
-                        onChange={(e) => patchDraft({ fontFamily: e.target.value })}
-                        className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-white"
-                      >
-                        <option value="sans">Moderna (Plus Jakarta)</option>
-                        <option value="serif">Editorial (Cormorant)</option>
-                        <option value="mono">Monoespacio</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                        Tamaño de letra
-                      </label>
-                      <select
-                        value={draft.fontSize}
-                        onChange={(e) => patchDraft({ fontSize: e.target.value as SlideFontSize })}
-                        className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-white"
-                      >
-                        <option value="sm">Pequeño</option>
-                        <option value="md">Mediano</option>
-                        <option value="lg">Grande</option>
-                        <option value="xl">Extra Grande</option>
-                      </select>
+            {/* TAB 3: ESTILOS */}
+            {activeTab === 'styles' && (
+              <div className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-semibold text-white">
+                      Estilos visuales curados (1 clic)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Aplica paleta, iluminación y tipografía armonizada
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                    {STYLE_PRESETS.map((preset) => {
+                      const active = design.stylePreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            patchDraft({
+                              ...preset.patch,
+                              design: { ...(draft.design || {}), ...preset.designPatch },
+                            })
+                          }
+                          title={preset.description}
+                          className={`rounded-xl p-2 border text-left space-y-1.5 transition-colors ${
+                            active
+                              ? 'border-[#D4AF37] bg-[#D4AF37]/15'
+                              : 'border-white/10 bg-[#0B0D11] hover:border-white/25'
+                          }`}
+                        >
+                          <div
+                            className="h-9 rounded-lg flex items-center justify-center border border-white/10"
+                            style={{ background: preset.previewBg }}
+                          >
+                            <span
+                              className="text-xs font-semibold"
+                              style={{ color: preset.previewAccent }}
+                            >
+                              Aa
+                            </span>
+                          </div>
+                          <span className="block text-[11px] font-semibold text-white truncate">
+                            {preset.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Slide Layout Templates & Transition */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-3 border-t border-white/10">
+                  <div className="lg:col-span-9 space-y-2">
+                    <span className="block text-xs font-semibold text-slate-200">
+                      Formato de esta diapositiva
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {SLIDE_TEMPLATES.map((tpl) => {
+                        const active = draft.template === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() =>
+                              patchDraft({
+                                template: tpl.id,
+                                mediaType: resolveMediaTypeForTemplate(
+                                  tpl.id,
+                                  draft.mediaUrl,
+                                  draft.mediaType
+                                ),
+                              })
+                            }
+                            className={`min-h-[40px] px-3 py-2 rounded-xl border text-left text-xs font-medium leading-tight transition-colors ${
+                              active
+                                ? 'bg-[#D4AF37]/18 border-[#D4AF37] text-[#E5C158]'
+                                : 'bg-[#0B0D11] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+                            }`}
+                          >
+                            {tpl.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Efecto de transición
+                  <div className="lg:col-span-3 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-200">
+                      Transición al proyectar
                     </label>
                     <select
                       value={draft.transition}
                       onChange={(e) => patchDraft({ transition: e.target.value as SlideTransition })}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0B0D11] border border-white/12 text-sm leading-normal text-white"
+                      className="w-full h-11 px-3 rounded-xl bg-[#0B0D11] border border-white/12 text-xs text-white"
                     >
                       <option value="fade">Desvanecimiento suave</option>
                       <option value="slide">Deslizamiento</option>
@@ -1652,11 +2642,353 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                       <option value="none">Sin transición</option>
                     </select>
                   </div>
+                </div>
+              </div>
+            )}
 
-                  <div className="pt-2 border-t border-white/10 space-y-2.5">
-                    <label className="block text-xs font-medium text-slate-300">
-                      Color de fondo sólido
-                    </label>
+            {/* TAB 4: POSICIÓN Y CAPAS */}
+            {activeTab === 'layers' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* 9-Zone Snap Grid + Quick Center & Align */}
+                <div className="lg:col-span-5 bg-[#0B0D11] border border-white/10 rounded-xl p-3.5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">
+                      Ubicación de zona en pantalla 16:9
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchDraft({
+                          textPosition: getDefaultTextPosition(draft.template),
+                          textOffsetX: 0,
+                          textOffsetY: 0,
+                          design: {
+                            ...(draft.design || {}),
+                            textScale: 1,
+                            textRotation: 0,
+                            mediaOffsetX: 0,
+                            mediaOffsetY: 0,
+                            mediaScale: 1,
+                            mediaRotation: 0,
+                            bgOffsetX: 0,
+                            bgOffsetY: 0,
+                            bgScale: 1,
+                          },
+                        })
+                      }
+                      className="text-[11px] text-[#E5C158] hover:underline flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Centrar todo</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {TEXT_POSITION_GRID.map((zone) => {
+                      const currentPos = draft.textPosition || getDefaultTextPosition(draft.template);
+                      const active =
+                        currentPos === zone.id &&
+                        (draft.textOffsetX ?? 0) === 0 &&
+                        (draft.textOffsetY ?? 0) === 0;
+                      return (
+                        <button
+                          key={zone.id}
+                          type="button"
+                          onClick={() =>
+                            patchDraft({
+                              textPosition: zone.id,
+                              textOffsetX: 0,
+                              textOffsetY: 0,
+                            })
+                          }
+                          title={zone.label}
+                          className={`min-h-[40px] p-1.5 rounded-lg border flex flex-col gap-1 transition-colors ${
+                            active
+                              ? 'bg-[#D4AF37]/20 border-[#D4AF37] text-[#E5C158]'
+                              : 'bg-[#12161E] border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <div className={`w-full h-2.5 flex ${zone.dotAlign}`}>
+                            <span
+                              className={`w-3.5 h-1 rounded-full ${
+                                active ? 'bg-[#D4AF37]' : 'bg-slate-500'
+                              }`}
+                            />
+                          </div>
+                          <span className="text-[10px] font-medium leading-none truncate w-full text-center">
+                            {zone.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Transform, Layer Ordering & Locking Controls */}
+                <div className="lg:col-span-7 bg-[#0B0D11] border border-white/10 rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLayerFocus('text');
+                          setSelectedElement('text');
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                          layerFocus === 'text'
+                            ? 'bg-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] text-slate-300 border border-white/10'
+                        }`}
+                      >
+                        Capa: Texto
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLayerFocus('media');
+                          setSelectedElement('media');
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                          layerFocus === 'media'
+                            ? 'bg-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] text-slate-300 border border-white/10'
+                        }`}
+                      >
+                        Capa: Imagen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLayerFocus('background');
+                          setSelectedElement('background');
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                          layerFocus === 'background'
+                            ? 'bg-[#D4AF37] text-[#0B0D11]'
+                            : 'bg-[#12161E] text-slate-300 border border-white/10'
+                        }`}
+                      >
+                        Capa: Fondo
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => patchDesign({ textLayerOrder: 'front' })}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1 whitespace-nowrap ${
+                          (design.textLayerOrder ?? 'front') === 'front'
+                            ? 'bg-[#D4AF37]/20 border-[#D4AF37] text-[#E5C158]'
+                            : 'bg-[#12161E] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        <BringToFront className="w-3.5 h-3.5" />
+                        <span>Texto al frente</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => patchDesign({ textLayerOrder: 'back' })}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1 whitespace-nowrap ${
+                          design.textLayerOrder === 'back'
+                            ? 'bg-[#D4AF37]/20 border-[#D4AF37] text-[#E5C158]'
+                            : 'bg-[#12161E] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        <SendToBack className="w-3.5 h-3.5" />
+                        <span>Imagen al frente</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          layerFocus === 'background'
+                            ? patchDesign({ lockBg: !design.lockBg })
+                            : layerFocus === 'media'
+                            ? patchDesign({ lockMedia: !design.lockMedia })
+                            : patchDesign({ lockText: !design.lockText })
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1 whitespace-nowrap ${
+                          activeLayerLocked
+                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                            : 'bg-[#12161E] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {activeLayerLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                        <span>{activeLayerLocked ? 'Bloqueado' : 'Bloquear'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Sliders for X, Y, Scale, Rotation/Overlay */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
+                    <div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Posición X</span>
+                        <span className="font-mono-ui">
+                          {layerFocus === 'background'
+                            ? design.bgOffsetX ?? 0
+                            : layerFocus === 'media'
+                            ? design.mediaOffsetX ?? 0
+                            : draft.textOffsetX ?? 0}
+                          %
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        step={1}
+                        value={
+                          layerFocus === 'background'
+                            ? design.bgOffsetX ?? 0
+                            : layerFocus === 'media'
+                            ? design.mediaOffsetX ?? 0
+                            : draft.textOffsetX ?? 0
+                        }
+                        onChange={(e) =>
+                          layerFocus === 'background'
+                            ? patchDesign({ bgOffsetX: Number(e.target.value) })
+                            : layerFocus === 'media'
+                            ? patchDesign({ mediaOffsetX: Number(e.target.value) })
+                            : patchDraft({ textOffsetX: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#D4AF37]"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Posición Y</span>
+                        <span className="font-mono-ui">
+                          {layerFocus === 'background'
+                            ? design.bgOffsetY ?? 0
+                            : layerFocus === 'media'
+                            ? design.mediaOffsetY ?? 0
+                            : draft.textOffsetY ?? 0}
+                          %
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        step={1}
+                        value={
+                          layerFocus === 'background'
+                            ? design.bgOffsetY ?? 0
+                            : layerFocus === 'media'
+                            ? design.mediaOffsetY ?? 0
+                            : draft.textOffsetY ?? 0
+                        }
+                        onChange={(e) =>
+                          layerFocus === 'background'
+                            ? patchDesign({ bgOffsetY: Number(e.target.value) })
+                            : layerFocus === 'media'
+                            ? patchDesign({ mediaOffsetY: Number(e.target.value) })
+                            : patchDraft({ textOffsetY: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#D4AF37]"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Tamaño</span>
+                        <span className="font-mono-ui">
+                          {(layerFocus === 'background'
+                            ? design.bgScale ?? 1
+                            : layerFocus === 'media'
+                            ? design.mediaScale ?? 1
+                            : design.textScale ?? 1
+                          ).toFixed(2)}
+                          x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={2.2}
+                        step={0.05}
+                        value={
+                          layerFocus === 'background'
+                            ? design.bgScale ?? 1
+                            : layerFocus === 'media'
+                            ? design.mediaScale ?? 1
+                            : design.textScale ?? 1
+                        }
+                        onChange={(e) =>
+                          layerFocus === 'background'
+                            ? patchDesign({ bgScale: Number(e.target.value) })
+                            : layerFocus === 'media'
+                            ? patchDesign({ mediaScale: Number(e.target.value) })
+                            : patchDesign({ textScale: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#D4AF37]"
+                      />
+                    </div>
+                    {layerFocus === 'background' ? (
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Oscurecer</span>
+                          <span className="font-mono-ui">
+                            {Math.round((design.bgOverlayOpacity ?? 0.45) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.85}
+                          step={0.05}
+                          value={design.bgOverlayOpacity ?? 0.45}
+                          onChange={(e) =>
+                            patchDesign({ bgOverlayOpacity: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <div className="flex justify-between text-slate-400">
+                          <span className="flex items-center gap-1">
+                            <RotateCw className="w-3 h-3" />
+                            Rotar
+                          </span>
+                          <span className="font-mono-ui">
+                            {layerFocus === 'media'
+                              ? design.mediaRotation ?? 0
+                              : design.textRotation ?? 0}
+                            °
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-45}
+                          max={45}
+                          step={1}
+                          value={
+                            layerFocus === 'media'
+                              ? design.mediaRotation ?? 0
+                              : design.textRotation ?? 0
+                          }
+                          onChange={(e) =>
+                            layerFocus === 'media'
+                              ? patchDesign({ mediaRotation: Number(e.target.value) })
+                              : patchDesign({ textRotation: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: FONDOS */}
+            {activeTab === 'backgrounds' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div className="lg:col-span-5 bg-[#0B0D11] border border-white/10 rounded-xl p-3.5 space-y-3">
+                  <div>
+                    <span className="block text-xs font-semibold text-white mb-2">
+                      Colores sólidos
+                    </span>
                     <div className="flex flex-wrap items-center gap-2">
                       {PRESET_COLORS.map((hex) => (
                         <button
@@ -1666,108 +2998,834 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
                             patchDraft({
                               backgroundColor: hex,
                               textColor: hex === '#F8FAFC' ? '#0B0D11' : '#F8FAFC',
+                              design: { ...(draft.design || {}), backgroundGradient: '' },
                             })
                           }
                           style={{ backgroundColor: hex }}
                           className={`w-8 h-8 rounded-lg border ${
-                            draft.backgroundColor === hex
+                            draft.backgroundColor === hex && !design.backgroundGradient
                               ? 'border-[#D4AF37] ring-2 ring-[#D4AF37]/40'
                               : 'border-white/20'
                           }`}
-                          aria-label={`Fondo ${hex}`}
+                          aria-label={`Color ${hex}`}
                         />
                       ))}
+                      <input
+                        type="color"
+                        value={draft.backgroundColor}
+                        onChange={(e) =>
+                          patchDraft({
+                            backgroundColor: e.target.value,
+                            design: { ...(draft.design || {}), backgroundGradient: '' },
+                          })
+                        }
+                        className="w-8 h-8 rounded bg-transparent cursor-pointer border border-white/15"
+                      />
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-white/10 space-y-2.5">
-                    <label className="block text-xs font-medium text-slate-300">
-                      Color de texto
-                    </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {TEXT_COLORS.map((c) => (
-                        <button
-                          key={c.hex}
-                          type="button"
-                          onClick={() => patchDraft({ textColor: c.hex })}
-                          className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-2 ${
-                            draft.textColor === c.hex
-                              ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-white'
-                              : 'border-white/12 bg-[#0B0D11] text-slate-300'
-                          }`}
-                        >
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-white/25"
-                            style={{ backgroundColor: c.hex }}
-                          />
-                          <span>{c.label}</span>
-                        </button>
-                      ))}
-                      <label className="min-h-[36px] px-3 py-1.5 rounded-lg border border-white/12 bg-[#0B0D11] text-xs text-slate-300 flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="color"
-                          value={draft.textColor}
-                          onChange={(e) => patchDraft({ textColor: e.target.value })}
-                          className="w-5 h-5 rounded bg-transparent cursor-pointer border-0"
-                        />
-                        <span className="font-mono-ui">{draft.textColor}</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-white/10 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-slate-300">
-                        Fondos rápidos 16:9
-                      </span>
-                      {draft.backgroundImageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => patchDraft({ backgroundImageUrl: '' })}
-                          className="text-xs text-red-300 hover:underline"
-                        >
-                          Quitar fondo actual
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      {BUILTIN_LIBRARY_ASSETS.filter((a) => a.mediaType === 'image')
-                        .slice(0, 6)
-                        .map((bg) => (
+                  <div className="pt-2 border-t border-white/10">
+                    <span className="block text-xs font-semibold text-white mb-2">
+                      Degradados
+                    </span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {GRADIENT_PRESETS.map((g) => {
+                        const active = (design.backgroundGradient || '') === g.value;
+                        return (
                           <button
-                            key={bg.id}
+                            key={g.id}
                             type="button"
                             onClick={() =>
-                              applyMediaToSlide(
-                                {
-                                  downloadUrl: bg.downloadUrl,
-                                  mediaType: 'image',
-                                  name: bg.name,
-                                },
-                                'background'
-                              )
+                              patchDraft({
+                                textColor: g.id === 'luminous-ivory' ? '#0B0D11' : '#F8FAFC',
+                                design: { ...(draft.design || {}), backgroundGradient: g.value },
+                              })
                             }
-                            className={`aspect-video rounded-lg overflow-hidden border transition-all ${
-                              draft.backgroundImageUrl === bg.downloadUrl
-                                ? 'border-[#D4AF37] ring-2 ring-[#D4AF37]/40'
-                                : 'border-white/10 hover:border-white/30'
+                            className={`rounded-lg p-1 border text-center space-y-1 ${
+                              active ? 'border-[#D4AF37]' : 'border-white/10 hover:border-white/25'
                             }`}
                           >
-                            <img
-                              src={bg.downloadUrl}
-                              alt={bg.name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
+                            <div
+                              className="h-6 rounded"
+                              style={{ background: g.value || '#0B0D11' }}
                             />
+                            <span className="block text-[9px] text-slate-300 truncate">{g.label}</span>
                           </button>
-                        ))}
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10">
+                    <span className="block text-xs font-semibold text-white mb-2">
+                      Efectos de iluminación
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LIGHTING_EFFECTS.map((ef) => (
+                        <button
+                          key={ef.id}
+                          type="button"
+                          onClick={() => patchDesign({ lightingEffect: ef.id })}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                            (design.lightingEffect ?? 'none') === ef.id
+                              ? 'bg-[#D4AF37] text-[#0B0D11]'
+                              : 'bg-[#12161E] text-slate-300 border border-white/10'
+                          }`}
+                        >
+                          {ef.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </div>
-              )}
-            </>
-          )}
-        </div>
+
+                {/* Background Images, Direct Background Editor & Ambient Loop Videos */}
+                <div className="lg:col-span-7 bg-[#0B0D11] border border-white/10 rounded-xl p-3.5 space-y-3">
+                  {hasVisualBackground && (
+                    <div className="bg-[#12161E] border border-[#D4AF37]/30 rounded-xl p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">
+                          Editar fondo actual
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => patchDesign({ bgFit: 'cover' })}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap ${
+                              (design.bgFit ?? 'cover') === 'cover'
+                                ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                                : 'bg-[#0B0D11] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            Llenar 16:9
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => patchDesign({ bgFit: 'contain' })}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap ${
+                              design.bgFit === 'contain'
+                                ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11]'
+                                : 'bg-[#0B0D11] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            Imagen completa
+                          </button>
+                          {draft.backgroundImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAiTargetSlot('background');
+                                startEditingImageWithGemini(
+                                  draft.backgroundImageUrl,
+                                  draft.title || 'Fondo de diapositiva',
+                                  'Fondo 16:9'
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#E5C158] hover:bg-[#D4AF37]/25 flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Wand2 className="w-3 h-3" />
+                              <span>Editar fondo con IA</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              patchDesign({
+                                bgScale: 1,
+                                bgOffsetX: 0,
+                                bgOffsetY: 0,
+                                bgFit: 'cover',
+                                bgOverlayOpacity: 0.45,
+                                bgBlur: 0,
+                              })
+                            }
+                            className="text-[11px] text-[#E5C158] hover:underline whitespace-nowrap"
+                          >
+                            Restablecer
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-[11px]">
+                        <div>
+                          <div className="flex justify-between text-slate-400">
+                            <span>Zoom</span>
+                            <span className="font-mono-ui">{(design.bgScale ?? 1).toFixed(2)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.4}
+                            max={2.2}
+                            step={0.05}
+                            value={design.bgScale ?? 1}
+                            onChange={(e) => patchDesign({ bgScale: Number(e.target.value) })}
+                            className="w-full accent-[#D4AF37]"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400">
+                            <span>Mover X</span>
+                            <span className="font-mono-ui">{design.bgOffsetX ?? 0}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-45}
+                            max={45}
+                            step={1}
+                            value={design.bgOffsetX ?? 0}
+                            onChange={(e) => patchDesign({ bgOffsetX: Number(e.target.value) })}
+                            className="w-full accent-[#D4AF37]"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400">
+                            <span>Mover Y</span>
+                            <span className="font-mono-ui">{design.bgOffsetY ?? 0}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-45}
+                            max={45}
+                            step={1}
+                            value={design.bgOffsetY ?? 0}
+                            onChange={(e) => patchDesign({ bgOffsetY: Number(e.target.value) })}
+                            className="w-full accent-[#D4AF37]"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400">
+                            <span>Oscurecer</span>
+                            <span className="font-mono-ui">
+                              {Math.round((design.bgOverlayOpacity ?? 0.45) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={0.85}
+                            step={0.05}
+                            value={design.bgOverlayOpacity ?? 0.45}
+                            onChange={(e) =>
+                              patchDesign({ bgOverlayOpacity: Number(e.target.value) })
+                            }
+                            className="w-full accent-[#D4AF37]"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-slate-400">
+                            <span>Desenfoque</span>
+                            <span className="font-mono-ui">{design.bgBlur ?? 0}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={12}
+                            step={1}
+                            value={design.bgBlur ?? 0}
+                            onChange={(e) => patchDesign({ bgBlur: Number(e.target.value) })}
+                            className="w-full accent-[#D4AF37]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Imágenes y videos de fondo 16:9
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {hasVisualBackground && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchDraft({
+                              backgroundImageUrl: '',
+                              design: {
+                                ...(draft.design || {}),
+                                backgroundVideoUrl: '',
+                                bgScale: 1,
+                                bgOffsetX: 0,
+                                bgOffsetY: 0,
+                              },
+                            })
+                          }
+                          className="text-[11px] text-red-300 hover:underline"
+                        >
+                          Quitar fondo visual
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadTarget('background');
+                          setActiveTab('media');
+                        }}
+                        className="text-[11px] text-[#E5C158] hover:underline"
+                      >
+                        Subir imagen o video
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {allAvailableMedia
+                      .filter((a) => a.mediaType === 'image')
+                      .slice(0, 12)
+                      .map((bg) => (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          onClick={() =>
+                            applyMediaToSlide(
+                              {
+                                downloadUrl: bg.downloadUrl,
+                                mediaType: 'image',
+                                name: bg.name,
+                              },
+                              'background'
+                            )
+                          }
+                          title={bg.name}
+                          className={`aspect-video rounded-lg overflow-hidden border transition-all ${
+                            draft.backgroundImageUrl === bg.downloadUrl
+                              ? 'border-[#D4AF37] ring-2 ring-[#D4AF37]/40'
+                              : 'border-white/10 hover:border-white/30'
+                          }`}
+                        >
+                          <img
+                            src={bg.downloadUrl}
+                            alt={bg.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                  </div>
+
+                  {/* Ambient Videos if available */}
+                  {allAvailableMedia.some((m) => m.mediaType === 'video') && (
+                    <div className="pt-2 border-t border-white/10 space-y-1.5">
+                      <span className="block text-[11px] font-medium text-slate-300">
+                        Videos disponibles para fondo ambiental en bucle
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {allAvailableMedia
+                          .filter((m) => m.mediaType === 'video')
+                          .slice(0, 6)
+                          .map((vid) => (
+                            <button
+                              key={vid.id}
+                              type="button"
+                              onClick={() => applyMediaToSlide(vid, 'bgVideo')}
+                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1.5 ${
+                                design.backgroundVideoUrl === vid.downloadUrl
+                                  ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0B0D11] font-semibold'
+                                  : 'bg-[#12161E] border-white/10 text-slate-200'
+                              }`}
+                            >
+                              <Video className="w-3 h-3" />
+                              <span className="max-w-[140px] truncate">{vid.name}</span>
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 6: INTELIGENCIA ARTIFICIAL */}
+            {activeTab === 'ai' && (
+              <div className="space-y-3.5">
+                {/* AI Studio Mode Switcher */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAiMode('images')}
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold ${
+                        aiMode === 'images'
+                          ? 'bg-[#D4AF37] text-[#0B0D11]'
+                          : 'bg-[#0B0D11] border border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Crear / Editar Imágenes y Fondos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiMode('compositions')}
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold ${
+                        aiMode === 'compositions'
+                          ? 'bg-[#D4AF37] text-[#0B0D11]'
+                          : 'bg-[#0B0D11] border border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Sugerir Composiciones
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiMode('biblical_slides')}
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold ${
+                        aiMode === 'biblical_slides'
+                          ? 'bg-[#D4AF37] text-[#0B0D11]'
+                          : 'bg-[#0B0D11] border border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Diseñar desde Contenido Bíblico
+                    </button>
+                  </div>
+
+                  <span className="text-[11px] font-mono-ui text-slate-400 tabular-nums">
+                    Tope mensual: {formatClp(imageQuota.estimatedSpentClp)} /{' '}
+                    {formatClp(imageQuota.monthlyBudgetClp)} · {imageQuota.imagesCount} creadas
+                  </span>
+                </div>
+
+                {aiMode === 'images' && (() => {
+                  const activeSlideImg =
+                    draft.mediaType === 'image' && draft.mediaUrl
+                      ? draft.mediaUrl
+                      : draft.backgroundImageUrl;
+                  const threadVersions = referenceImage
+                    ? generatedHistory
+                        .filter((g) => g.rootUrl === referenceImage.rootUrl)
+                        .slice()
+                        .reverse()
+                    : [];
+                  const otherHistory = generatedHistory.filter(
+                    (g) => !referenceImage || g.rootUrl !== referenceImage.rootUrl
+                  );
+
+                  return (
+                    <form onSubmit={handleGenerateWithGemini} className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      <div className="lg:col-span-7 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setAiTargetSlot('background')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                                aiTargetSlot === 'background'
+                                  ? 'bg-[#D4AF37]/20 border border-[#D4AF37] text-[#E5C158]'
+                                  : 'bg-[#0B0D11] border border-white/10 text-slate-300'
+                              }`}
+                            >
+                              Destino: Fondo 16:9
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAiTargetSlot('media')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                                aiTargetSlot === 'media'
+                                  ? 'bg-[#D4AF37]/20 border border-[#D4AF37] text-[#E5C158]'
+                                  : 'bg-[#0B0D11] border border-white/10 text-slate-300'
+                              }`}
+                            >
+                              Destino: Imagen principal
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {referenceImage && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReferenceImage(null);
+                                  setAiPrompt('');
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-white/8 text-[11px] text-slate-200 flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Nueva</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setShowAiOptions((v) => !v)}
+                              className="px-2.5 py-1 rounded-lg bg-[#0B0D11] border border-white/12 text-[11px] text-slate-300 flex items-center gap-1"
+                            >
+                              <SlidersHorizontal className="w-3 h-3" />
+                              <span>Ajustes</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {showAiOptions && (
+                          <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[#0B0D11] border border-white/10">
+                            <select
+                              value={aiStyle}
+                              onChange={(e) => setAiStyle(e.target.value as typeof aiStyle)}
+                              className="h-9 px-2 rounded-lg bg-[#12161E] border border-white/12 text-xs text-white"
+                            >
+                              <option value="cinematic">Fotografía real</option>
+                              <option value="minimalist">Minimalista</option>
+                              <option value="oil_painting">Óleo</option>
+                              <option value="illustration">Ilustración</option>
+                            </select>
+                            <select
+                              value={aiAspectRatio}
+                              onChange={(e) => setAiAspectRatio(e.target.value as typeof aiAspectRatio)}
+                              className="h-9 px-2 rounded-lg bg-[#12161E] border border-white/12 text-xs text-white"
+                            >
+                              <option value="16:9">16:9 Panorámica</option>
+                              <option value="4:3">4:3</option>
+                              <option value="1:1">1:1</option>
+                            </select>
+                            <select
+                              value={aiQuality}
+                              onChange={(e) => setAiQuality(e.target.value as typeof aiQuality)}
+                              className="h-9 px-2 rounded-lg bg-[#12161E] border border-white/12 text-xs text-white"
+                            >
+                              <option value="standard">Rápida (Bajo costo)</option>
+                              <option value="hd">Alta calidad</option>
+                            </select>
+                          </div>
+                        )}
+
+                        <textarea
+                          ref={aiPromptRef}
+                          rows={2}
+                          value={aiPrompt}
+                          onChange={(e) => setAiPrompt(e.target.value)}
+                          placeholder={
+                            referenceImage
+                              ? '¿Qué cambio quieres aplicar manteniendo esta misma imagen?'
+                              : 'Describe la escena o fondo bíblico que deseas crear...'
+                          }
+                          className="w-full px-3.5 py-2 rounded-xl bg-[#0B0D11] border border-white/12 text-sm text-white focus:outline-none focus:border-[#D4AF37]"
+                        />
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {(referenceImage ? GEMINI_QUICK_EDITS : GEMINI_QUICK_IDEAS).map((item) => (
+                            <button
+                              key={item.label}
+                              type="button"
+                              onClick={() => setAiPrompt(item.prompt)}
+                              className="px-2.5 py-1 rounded-lg bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] text-slate-300 hover:text-white"
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={
+                            aiGenerating || !aiPrompt.trim() || imageQuota.remainingBudgetClp < 40
+                          }
+                          className="w-full min-h-[42px] px-4 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-bold flex items-center justify-center gap-2 hover:bg-[#E5C158] disabled:opacity-50"
+                        >
+                          {aiGenerating ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>{referenceImage ? 'Aplicando cambio...' : 'Creando imagen...'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Wand2 className="w-4 h-4" />
+                              <span>
+                                {referenceImage
+                                  ? 'Aplicar cambio conservando contexto'
+                                  : 'Crear imagen con Gemini'}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Right: Reference / Active Preview & Version Thread */}
+                      <div className="lg:col-span-5 bg-[#0B0D11] border border-white/10 rounded-xl p-3 space-y-2.5">
+                        {referenceImage ? (
+                          <>
+                            <div className="aspect-video rounded-lg overflow-hidden bg-black relative">
+                              <img
+                                src={referenceImage.url}
+                                alt={referenceImage.label}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyMediaToSlide(
+                                    {
+                                      downloadUrl: referenceImage.url,
+                                      mediaType: 'image',
+                                      name: referenceImage.label || 'Imagen IA',
+                                    },
+                                    'media'
+                                  )
+                                }
+                                className="min-h-[34px] rounded-lg bg-[#D4AF37] text-[#0B0D11] text-[11px] font-semibold"
+                              >
+                                Usar principal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyMediaToSlide(
+                                    {
+                                      downloadUrl: referenceImage.url,
+                                      mediaType: 'image',
+                                      name: referenceImage.label || 'Fondo IA',
+                                    },
+                                    'background'
+                                  )
+                                }
+                                className="min-h-[34px] rounded-lg bg-white/10 text-[11px] text-white"
+                              >
+                                Usar como fondo
+                              </button>
+                            </div>
+                            {threadVersions.length > 1 && (
+                              <div className="flex items-center gap-1.5 overflow-x-auto pt-1">
+                                {threadVersions.map((ver, idx) => (
+                                  <button
+                                    key={ver.id}
+                                    type="button"
+                                    onClick={() =>
+                                      startEditingImageWithGemini(
+                                        ver.url,
+                                        ver.prompt,
+                                        ver.prompt.slice(0, 70),
+                                        ver.rootUrl,
+                                        ver.historySteps
+                                      )
+                                    }
+                                    className={`relative w-12 aspect-video rounded overflow-hidden border shrink-0 ${
+                                      ver.url === referenceImage.url
+                                        ? 'border-[#D4AF37]'
+                                        : 'border-white/15 opacity-70'
+                                    }`}
+                                  >
+                                    <img
+                                      src={ver.url}
+                                      alt={`v${idx + 1}`}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                    <span className="absolute bottom-0 right-0 px-1 bg-black/75 text-[9px] text-white">
+                                      v{idx + 1}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        ) : activeSlideImg ? (
+                          <div className="space-y-2">
+                            <p className="text-xs text-slate-300">
+                              Selecciona una imagen actual para seguir editándola con IA sin perder su contexto:
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {draft.mediaType === 'image' && draft.mediaUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    startEditingImageWithGemini(
+                                      draft.mediaUrl,
+                                      draft.title || 'Imagen principal',
+                                      'Imagen principal'
+                                    )
+                                  }
+                                  className="px-3 py-2 rounded-lg bg-[#12161E] border border-white/15 hover:border-[#D4AF37] text-xs text-white"
+                                >
+                                  Editar imagen principal
+                                </button>
+                              )}
+                              {draft.backgroundImageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    startEditingImageWithGemini(
+                                      draft.backgroundImageUrl,
+                                      draft.title || 'Fondo 16:9',
+                                      'Fondo 16:9'
+                                    )
+                                  }
+                                  className="px-3 py-2 rounded-lg bg-[#12161E] border border-white/15 hover:border-[#D4AF37] text-xs text-white"
+                                >
+                                  Editar fondo 16:9
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-400 py-6 text-center">
+                            Aquí aparecerán tus imágenes generadas y su historial de versiones para iterar.
+                          </p>
+                        )}
+
+                        {otherHistory.length > 0 && (
+                          <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-white/10">
+                            {otherHistory.slice(0, 4).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() =>
+                                  startEditingImageWithGemini(
+                                    item.url,
+                                    item.prompt,
+                                    item.prompt.slice(0, 70),
+                                    item.rootUrl,
+                                    item.historySteps
+                                  )
+                                }
+                                className="aspect-video rounded overflow-hidden border border-white/12 hover:border-[#D4AF37]"
+                              >
+                                <img
+                                  src={item.url}
+                                  alt={item.prompt}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </form>
+                  );
+                })()}
+
+                {aiMode === 'compositions' && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0D11] border border-white/10 rounded-xl p-3">
+                      <p className="text-xs text-slate-300">
+                        Analiza el título y pasaje de esta diapositiva para sugerir ubicación, estilo y escena recomendada.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleSuggestCompositions}
+                        disabled={compositionLoading}
+                        className="min-h-[38px] px-4 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        {compositionLoading ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Analizando...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Sugerir composiciones</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {compositionSuggestions.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {compositionSuggestions.map((s, idx) => (
+                          <div
+                            key={`${s.name}_${idx}`}
+                            className="bg-[#0B0D11] border border-white/12 rounded-xl p-3 flex flex-col justify-between gap-2.5"
+                          >
+                            <div className="space-y-1">
+                              <p className="text-xs font-semibold text-white">{s.name}</p>
+                              <p className="text-[11px] text-slate-400 leading-relaxed">{s.rationale}</p>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => applyCompositionSuggestion(s)}
+                                className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-[#D4AF37] text-[#0B0D11] text-[11px] font-semibold"
+                              >
+                                Aplicar diseño
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReferenceImage(null);
+                                  setAiPrompt(s.suggestedImagePrompt);
+                                  setAiMode('images');
+                                }}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-white/8 text-[11px] text-[#E5C158]"
+                              >
+                                Crear fondo IA
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {aiMode === 'biblical_slides' && (
+                  <form onSubmit={handleDesignFromBiblicalContent} className="space-y-3">
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <textarea
+                        rows={2}
+                        value={biblicalInput}
+                        onChange={(e) => setBiblicalInput(e.target.value)}
+                        placeholder="Pega un pasaje bíblico o bosquejo breve y Gemini diseñará las diapositivas listas para proyectar..."
+                        className="flex-1 px-3.5 py-2 rounded-xl bg-[#0B0D11] border border-white/12 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={biblicalLoading || !biblicalInput.trim()}
+                        className="min-h-[44px] px-4 rounded-xl bg-[#D4AF37] text-[#0B0D11] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                      >
+                        {biblicalLoading ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Diseñando...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-4 h-4" />
+                            <span>Diseñar diapositivas</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {biblicalSlidesResult.length > 0 && (
+                      <div className="bg-[#0B0D11] border border-white/10 rounded-xl p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-white">
+                            {biblicalSlidesResult.length} diapositivas diseñadas listas para agregar
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleInsertGeneratedBiblicalSlides}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#D4AF37] text-[#0B0D11] text-xs font-semibold"
+                          >
+                            Agregar todas a la presentación
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {biblicalSlidesResult.map((s, idx) => (
+                            <div
+                              key={`${s.title}_${idx}`}
+                              className="p-2.5 rounded-lg bg-[#12161E] border border-white/10 space-y-1"
+                            >
+                              <p className="text-xs font-semibold text-white truncate">{s.title}</p>
+                              {(s.scriptureRef || s.body) && (
+                                <p className="text-[11px] text-slate-400 line-clamp-2">
+                                  {s.scriptureRef || s.body}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </form>
+                )}
+
+                {aiError && (
+                  <div className="bg-red-500/12 border border-red-500/35 rounded-xl p-3 text-xs text-red-200">
+                    {aiError}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Template Picker Modal */}
@@ -1809,7 +3867,7 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
         </div>
       )}
 
-      {/* Fullscreen Preview Modal */}
+      {/* Fullscreen Clean Public Preview Modal */}
       {showFullscreenPreview && draft && (
         <div
           className="fixed inset-0 z-50 bg-black flex flex-col items-center justify-center p-4"
@@ -1823,10 +3881,37 @@ export const SlideEditorModule: React.FC<SlideEditorModuleProps> = ({
             Cerrar previsualización
           </button>
           <div className="w-full max-w-6xl" onClick={(e) => e.stopPropagation()}>
-            <SlideCanvas slide={draft} />
+            <SlideCanvas slide={draft} isPublicDisplay />
           </div>
         </div>
       )}
+
+      {/* In-Editor Quick Bible Picker Modal */}
+      <QuickBiblePickerModal
+        open={showQuickBibleModal}
+        hasActiveSlide={Boolean(draft)}
+        initialQuery={draft?.scriptureRef || draft?.title || ''}
+        onClose={() => setShowQuickBibleModal(false)}
+        onInsertIntoCurrentSlide={async ({ reference, text, fontSize }) => {
+          if (!draft) return;
+          patchDraft({
+            scriptureRef: reference.slice(0, 200),
+            scriptureText: text.slice(0, 3000),
+            fontSize,
+          });
+          onShowNotice?.(`Versículo ${reference} agregado a esta diapositiva.`);
+        }}
+        onCreateVerseSlide={async ({ reference, text, fontSize }) => {
+          await onAddSlide('bible_verse', {
+            title: reference.slice(0, 300),
+            scriptureRef: reference.slice(0, 200),
+            scriptureText: text.slice(0, 3000),
+            fontSize,
+          });
+          onShowNotice?.(`Nueva diapositiva creada con ${reference}.`);
+        }}
+        onOpenFullBibleLibrary={onOpenBiblePicker}
+      />
     </div>
   );
 };

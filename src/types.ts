@@ -26,6 +26,93 @@ export type SlideTemplate =
 export type SlideFontSize = 'sm' | 'md' | 'lg' | 'xl';
 export type SlideTransition = 'fade' | 'slide' | 'zoom' | 'none';
 export type SlideMediaType = 'none' | 'image' | 'video';
+export type SlideTextPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'middle-left'
+  | 'center'
+  | 'middle-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export type SlideStylePreset =
+  | 'cinematic'
+  | 'biblical'
+  | 'minimalist'
+  | 'elegant'
+  | 'modern'
+  | 'inspirational'
+  | 'dark'
+  | 'luminous';
+
+export type SlideLightingEffect =
+  | 'none'
+  | 'golden_rays'
+  | 'spotlight'
+  | 'vignette'
+  | 'warm_glow'
+  | 'soft_duotone';
+
+export type SlideMediaFilter =
+  | 'none'
+  | 'cinematic'
+  | 'warm'
+  | 'bw'
+  | 'sepia'
+  | 'dramatic';
+
+export interface SlideDesignConfig {
+  // Typography & Text styling
+  bold?: boolean;
+  italic?: boolean;
+  textAlign?: 'left' | 'center' | 'right';
+  textShadow?: 'none' | 'soft' | 'strong';
+  textOutline?: 'none' | 'subtle' | 'bold';
+  textSpacing?: 'tight' | 'normal' | 'wide';
+  textOpacity?: number;
+  textScale?: number;
+  textRotation?: number;
+  lockText?: boolean;
+
+  // Media / Foreground image adjustments
+  mediaScale?: number;
+  mediaOffsetX?: number;
+  mediaOffsetY?: number;
+  mediaRotation?: number;
+  mediaFit?: 'cover' | 'contain';
+  mediaBrightness?: number;
+  mediaContrast?: number;
+  mediaSaturation?: number;
+  mediaTemperature?: number;
+  mediaOpacity?: number;
+  mediaFilter?: SlideMediaFilter;
+  lockMedia?: boolean;
+
+  // Background, Layers & Presets
+  textLayerOrder?: 'front' | 'back';
+  stylePreset?: SlideStylePreset;
+  backgroundGradient?: string;
+  lightingEffect?: SlideLightingEffect;
+  backgroundVideoUrl?: string;
+  bgScale?: number;
+  bgOffsetX?: number;
+  bgOffsetY?: number;
+  bgFit?: 'cover' | 'contain';
+  bgOverlayOpacity?: number;
+  bgBlur?: number;
+  lockBg?: boolean;
+  extraNotesText?: string;
+}
+
+export interface SlideSpeakerCabin {
+  topic?: string;
+  biblicalContext?: string;
+  keyIdeas?: string;
+  rememberPhrases?: string;
+  privateSlideNotes?: string;
+}
 
 export interface Presentation {
   id: string;
@@ -66,6 +153,11 @@ export interface Slide {
   fontSize: SlideFontSize;
   transition: SlideTransition;
   autoPlayVideo: boolean;
+  textPosition?: SlideTextPosition;
+  textOffsetX?: number;
+  textOffsetY?: number;
+  design?: SlideDesignConfig;
+  speakerCabin?: SlideSpeakerCabin;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -88,6 +180,10 @@ export interface SlideSummary {
   fontSize: SlideFontSize;
   transition: SlideTransition;
   autoPlayVideo: boolean;
+  textPosition?: SlideTextPosition;
+  textOffsetX?: number;
+  textOffsetY?: number;
+  design?: SlideDesignConfig;
 }
 
 export interface MediaFolder {

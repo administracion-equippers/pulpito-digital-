@@ -66,6 +66,7 @@ import {
   ProjectionSession,
   Slide,
   SlideFontSize,
+  SlideSummary,
   SlideTemplate,
   UserProfile,
 } from './types';
@@ -87,11 +88,43 @@ const NAV_ITEMS: { id: AppModule; label: string; icon: React.ComponentType<{ cla
   { id: 'editor', label: 'Editor de presentaciones', icon: Layers },
   { id: 'media', label: 'Biblioteca multimedia', icon: FolderOpen },
   { id: 'bible', label: 'Biblioteca bíblica', icon: BookOpen },
-  { id: 'remote', label: 'Modo predicador', icon: Smartphone },
+  { id: 'remote', label: 'Predicador', icon: Smartphone },
   { id: 'projection', label: 'Proyección en pantalla', icon: Monitor },
   { id: 'ai', label: 'Asistente de IA', icon: Wand2 },
   { id: 'settings', label: 'Configuración', icon: Settings },
 ];
+
+function toSlideSummary(s: Slide): SlideSummary {
+  return {
+    id: s.id,
+    order: s.order,
+    template: s.template,
+    title: s.title || '',
+    subtitle: s.subtitle || '',
+    body: s.body || '',
+    scriptureRef: s.scriptureRef || '',
+    scriptureText: s.scriptureText || '',
+    mediaUrl: s.mediaUrl || '',
+    mediaType: s.mediaType,
+    backgroundImageUrl: s.backgroundImageUrl || '',
+    backgroundColor: s.backgroundColor || '#0B0D11',
+    textColor: s.textColor || '#F8FAFC',
+    fontFamily: s.fontFamily || 'sans',
+    fontSize: s.fontSize || 'md',
+    transition: s.transition || 'fade',
+    autoPlayVideo: Boolean(s.autoPlayVideo),
+    textPosition:
+      s.textPosition ||
+      (s.template === 'explanatory_text'
+        ? 'middle-left'
+        : s.template === 'fullscreen_photo'
+        ? 'bottom-left'
+        : 'center'),
+    textOffsetX: typeof s.textOffsetX === 'number' ? s.textOffsetX : 0,
+    textOffsetY: typeof s.textOffsetY === 'number' ? s.textOffsetY : 0,
+    design: s.design || {},
+  };
+}
 
 function getRouteFromLocation(): {
   routeType: 'app' | 'display' | 'remote';
@@ -113,8 +146,8 @@ function getRouteFromLocation(): {
       initialModule: 'projection',
     };
   }
-  if (path.startsWith('/remote')) {
-    const slug = path.replace(/^\/remote\/?/, '').trim().toUpperCase();
+  if (path.startsWith('/remote') || path.startsWith('/predicador')) {
+    const slug = path.replace(/^\/(remote|predicador)\/?/, '').trim().toUpperCase();
     return {
       routeType: 'remote',
       sessionParam: sessionParam || slug,
@@ -371,20 +404,57 @@ export default function App() {
     return unsubSlides;
   }, [authReady, user, selectedPresentationId, isOnline]);
 
-  // Keep active projection session synced when open in main app
+  // Auto-discover and keep the user's active projection session synced across all devices (computer, phone, tablet)
   useEffect(() => {
-    if (!activeSession?.id) return;
+    if (!authReady || !user) {
+      setActiveSession(null);
+      setActiveSessionPin(null);
+      return;
+    }
+    const q = query(
+      collection(db, 'projectionSessions'),
+      where('ownerId', '==', user.uid),
+      limit(15)
+    );
     const unsub = onSnapshot(
-      doc(db, 'projectionSessions', activeSession.id),
+      q,
       (snap) => {
-        if (snap.exists()) {
-          setActiveSession(snap.data() as ProjectionSession);
-        }
+        const toMs = (v: unknown): number => {
+          if (!v || typeof v !== 'object') return 0;
+          if ('toMillis' in v && typeof (v as { toMillis?: () => number }).toMillis === 'function') {
+            return (v as { toMillis: () => number }).toMillis();
+          }
+          if ('seconds' in v && typeof (v as { seconds?: number }).seconds === 'number') {
+            return (v as { seconds: number }).seconds * 1000;
+          }
+          return 0;
+        };
+        const activeRows = snap.docs
+          .map((d) => d.data() as ProjectionSession)
+          .filter((s) => s.status === 'active')
+          .sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+        setActiveSession(activeRows[0] ?? null);
       },
       () => undefined
     );
     return unsub;
-  }, [activeSession?.id]);
+  }, [authReady, user]);
+
+  // Load owner PIN for the active session so any device can display the pairing QR code
+  useEffect(() => {
+    if (!user || !activeSession?.id || activeSession.ownerId !== user.uid) return;
+    let active = true;
+    getDoc(doc(db, 'projectionSessions', activeSession.id, 'remoteAuth', 'pin'))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const pinVal = (snap.data() as { pin?: string }).pin || null;
+        if (pinVal) setActiveSessionPin(pinVal);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [user, activeSession?.id, activeSession?.ownerId]);
 
   const showNotice = (msg: string) => {
     setStatusBanner(msg);
@@ -440,6 +510,11 @@ export default function App() {
         fontSize: 'lg',
         transition: 'fade',
         autoPlayVideo: false,
+        textPosition: 'center',
+        textOffsetX: 0,
+        textOffsetY: 0,
+        design: {},
+        speakerCabin: {},
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -451,6 +526,45 @@ export default function App() {
       handleFirestoreError(err, OperationType.CREATE, `presentations/${presId}`);
     }
   };
+
+  const syncLiveSessionSlides = useCallback(
+    async (updatedSlides: Slide[]) => {
+      if (
+        !activeSession ||
+        activeSession.status !== 'active' ||
+        activeSession.presentationId !== selectedPresentationId
+      ) {
+        return;
+      }
+      const nextSummary = [...updatedSlides]
+        .sort((a, b) => a.order - b.order)
+        .map(toSlideSummary);
+      const maxIndex = Math.max(0, nextSummary.length - 1);
+      const nextIndex = Math.min(activeSession.currentSlideIndex || 0, maxIndex);
+      const payload = {
+        slidesSummary: nextSummary,
+        totalSlides: nextSummary.length,
+        currentSlideIndex: nextIndex,
+      };
+      try {
+        const bc = new BroadcastChannel(`pulpito-projection-${activeSession.id}`);
+        bc.postMessage(payload);
+        bc.close();
+      } catch {
+        // BroadcastChannel optional
+      }
+      if (!navigator.onLine) return;
+      try {
+        await updateDoc(doc(db, 'projectionSessions', activeSession.id), {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Do not interrupt slide editing if live session sync encounters transient network failure
+      }
+    },
+    [activeSession, selectedPresentationId]
+  );
 
   const handleUpdatePresentation = useCallback(
     async (id: string, data: Partial<Presentation>) => {
@@ -473,11 +587,24 @@ export default function App() {
           ...data,
           updatedAt: serverTimestamp(),
         });
+        if (
+          typeof data.privateNotes === 'string' &&
+          activeSession?.status === 'active' &&
+          activeSession.presentationId === id
+        ) {
+          await updateDoc(
+            doc(db, 'projectionSessions', activeSession.id, 'privateState', 'notes'),
+            {
+              notes: data.privateNotes,
+              updatedAt: serverTimestamp(),
+            }
+          ).catch(() => undefined);
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `presentations/${id}`);
       }
     },
-    [user]
+    [user, activeSession]
   );
 
   const handleDuplicatePresentation = async (pres: Presentation) => {
@@ -644,6 +771,17 @@ export default function App() {
       fontSize: customFields?.fontSize ?? base.fontSize ?? 'md',
       transition: customFields?.transition ?? 'fade',
       autoPlayVideo: customFields?.autoPlayVideo ?? base.autoPlayVideo ?? false,
+      textPosition:
+        customFields?.textPosition ??
+        (template === 'explanatory_text'
+          ? 'middle-left'
+          : template === 'fullscreen_photo'
+          ? 'bottom-left'
+          : 'center'),
+      textOffsetX: typeof customFields?.textOffsetX === 'number' ? customFields.textOffsetX : 0,
+      textOffsetY: typeof customFields?.textOffsetY === 'number' ? customFields.textOffsetY : 0,
+      design: customFields?.design ?? {},
+      speakerCabin: customFields?.speakerCabin ?? {},
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -654,6 +792,9 @@ export default function App() {
         slideCount: nextOrder + 1,
         updatedAt: serverTimestamp(),
       });
+      if (presId === selectedPresentationId) {
+        await syncLiveSessionSlides([...slides, newSlide as unknown as Slide]);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `presentations/${presId}/slides/${slideId}`);
     }
@@ -662,6 +803,10 @@ export default function App() {
   const handleUpdateSlide = useCallback(
     async (slideId: string, patch: Partial<Slide>) => {
       if (!user || !selectedPresentationId) return;
+      const patchKeys = Object.keys(patch);
+      const onlyPrivateCabinChanged =
+        patchKeys.length > 0 && patchKeys.every((k) => k === 'speakerCabin');
+
       if (!navigator.onLine) {
         await queuePendingSync({
           id: generateSafeId('sync'),
@@ -671,7 +816,11 @@ export default function App() {
           payload: patch as Record<string, unknown>,
           createdAt: new Date().toISOString(),
         });
-        setSlides((prev) => prev.map((s) => (s.id === slideId ? { ...s, ...patch } : s)));
+        const nextSlides = slides.map((s) => (s.id === slideId ? { ...s, ...patch } : s));
+        setSlides(nextSlides);
+        if (!onlyPrivateCabinChanged) {
+          syncLiveSessionSlides(nextSlides);
+        }
         return;
       }
       try {
@@ -679,6 +828,10 @@ export default function App() {
           ...patch,
           updatedAt: serverTimestamp(),
         });
+        if (!onlyPrivateCabinChanged) {
+          const nextSlides = slides.map((s) => (s.id === slideId ? { ...s, ...patch } : s));
+          await syncLiveSessionSlides(nextSlides);
+        }
       } catch (err) {
         handleFirestoreError(
           err,
@@ -687,7 +840,7 @@ export default function App() {
         );
       }
     },
-    [user, selectedPresentationId]
+    [user, selectedPresentationId, slides, syncLiveSessionSlides]
   );
 
   const handleDuplicateSlide = async (slide: Slide) => {
@@ -707,6 +860,11 @@ export default function App() {
       fontSize: slide.fontSize,
       transition: slide.transition,
       autoPlayVideo: slide.autoPlayVideo,
+      textPosition: slide.textPosition ?? 'center',
+      textOffsetX: typeof slide.textOffsetX === 'number' ? slide.textOffsetX : 0,
+      textOffsetY: typeof slide.textOffsetY === 'number' ? slide.textOffsetY : 0,
+      design: slide.design ?? {},
+      speakerCabin: slide.speakerCabin ?? {},
     });
   };
 
@@ -729,6 +887,7 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      await syncLiveSessionSlides(remaining.map((s, idx) => ({ ...s, order: idx })));
     } catch (err) {
       handleFirestoreError(
         err,
@@ -749,6 +908,11 @@ export default function App() {
     });
     try {
       await batch.commit();
+      const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+      const nextOrdered = slides
+        .map((s) => ({ ...s, order: orderMap.get(s.id) ?? s.order }))
+        .sort((a, b) => a.order - b.order);
+      await syncLiveSessionSlides(nextOrdered);
     } catch (err) {
       handleFirestoreError(
         err,
@@ -788,25 +952,7 @@ export default function App() {
     const pin = generateSessionPin();
     const slidesSummary = slideList
       .sort((a, b) => a.order - b.order)
-      .map((s) => ({
-        id: s.id,
-        order: s.order,
-        template: s.template,
-        title: s.title || '',
-        subtitle: s.subtitle || '',
-        body: s.body || '',
-        scriptureRef: s.scriptureRef || '',
-        scriptureText: s.scriptureText || '',
-        mediaUrl: s.mediaUrl || '',
-        mediaType: s.mediaType,
-        backgroundImageUrl: s.backgroundImageUrl || '',
-        backgroundColor: s.backgroundColor || '#0B0D11',
-        textColor: s.textColor || '#F8FAFC',
-        fontFamily: s.fontFamily || 'sans',
-        fontSize: s.fontSize || 'md',
-        transition: s.transition || 'fade',
-        autoPlayVideo: Boolean(s.autoPlayVideo),
-      }));
+      .map(toSlideSummary);
 
     try {
       const batch = writeBatch(db);
@@ -915,18 +1061,45 @@ export default function App() {
     if (!targetId) {
       targetId = await handleCreatePresentation('sermon');
     }
+    const safeRef = payload.reference.slice(0, 200);
+    const safeText = payload.text.slice(0, 3000);
     await handleAddSlide(
       'bible_verse',
       {
-        title: payload.reference,
-        scriptureRef: payload.reference,
-        scriptureText: payload.text,
+        title: safeRef,
+        scriptureRef: safeRef,
+        scriptureText: safeText,
         fontSize: payload.fontSize,
       },
       targetId
     );
     setActiveModule('editor');
-    showNotice(`Versículo ${payload.reference} agregado al editor.`);
+    showNotice(`Versículo ${safeRef} agregado como diapositiva al editor.`);
+  };
+
+  const handleInsertVerseIntoCurrentSlide = async (payload: {
+    reference: string;
+    text: string;
+    fontSize: SlideFontSize;
+  }) => {
+    if (!selectedPresentationId || slides.length === 0) {
+      await handleAddVerseToSlide(payload);
+      return;
+    }
+    const targetSlide = [...slides].sort((a, b) => a.order - b.order)[0];
+    if (!targetSlide) {
+      await handleAddVerseToSlide(payload);
+      return;
+    }
+    const safeRef = payload.reference.slice(0, 200);
+    const safeText = payload.text.slice(0, 3000);
+    await handleUpdateSlide(targetSlide.id, {
+      scriptureRef: safeRef,
+      scriptureText: safeText,
+      fontSize: payload.fontSize,
+    });
+    setActiveModule('editor');
+    showNotice(`Versículo ${safeRef} insertado en la diapositiva.`);
   };
 
   const handleQuickProjectVerse = async (payload: {
@@ -953,6 +1126,9 @@ export default function App() {
         fontSize: payload.fontSize,
         transition: 'fade' as const,
         autoPlayVideo: false,
+        textPosition: 'center' as const,
+        textOffsetX: 0,
+        textOffsetY: 0,
       };
       const nextList = [...activeSession.slidesSummary, quickSlide];
       await handleUpdateActiveSession({
@@ -977,13 +1153,21 @@ export default function App() {
     );
   }
 
-  // Route 2: Dedicated Mobile Preacher Remote (/remote)
+  // Route 2: Dedicated Mobile & Tablet Predicador Window (/predicador or /remote)
   if (routeState.routeType === 'remote') {
     return (
       <RemoteControlView
         user={user}
-        initialSessionId={routeState.sessionParam}
-        initialPin={routeState.pinParam}
+        standalone
+        initialSessionId={routeState.sessionParam || activeSession?.id}
+        initialPin={routeState.pinParam || activeSessionPin || undefined}
+        presentations={presentations.length > 0 ? presentations : undefined}
+        selectedPresentationId={selectedPresentationId}
+        localSlides={slides.length > 0 ? slides : undefined}
+        onSelectPresentation={setSelectedPresentationId}
+        onStartProjection={handleStartProjection}
+        onUpdateSlide={handleUpdateSlide}
+        onUpdatePresentation={handleUpdatePresentation}
         onExit={() => navigateRoute('/', 'home')}
       />
     );
@@ -1054,10 +1238,10 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => navigateRoute('/remote')}
+                onClick={() => navigateRoute('/predicador')}
                 className="min-h-[48px] px-5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-sm font-medium text-white whitespace-nowrap"
               >
-                Abrir Control Remoto
+                Abrir Predicador
               </button>
             </div>
           </div>
@@ -1246,14 +1430,19 @@ export default function App() {
               presentations={presentations}
               slides={slides}
               mediaItems={mediaItems}
+              activeSession={activeSession}
+              activeSessionPin={activeSessionPin}
               onSelectPresentation={setSelectedPresentationId}
-              onAddSlide={(tpl) => handleAddSlide(tpl)}
+              onUpdatePresentation={handleUpdatePresentation}
+              onAddSlide={handleAddSlide}
               onUpdateSlide={handleUpdateSlide}
               onDuplicateSlide={handleDuplicateSlide}
               onDeleteSlide={handleDeleteSlide}
               onReorderSlides={handleReorderSlides}
+              onUpdateActiveSession={handleUpdateActiveSession}
               onOpenBiblePicker={() => setActiveModule('bible')}
               onOpenMediaPicker={() => setActiveModule('media')}
+              onOpenPreacherView={() => setActiveModule('remote')}
               onStartProjection={handleStartProjection}
               onShowNotice={showNotice}
             />
@@ -1274,7 +1463,9 @@ export default function App() {
               ownerId={user.uid}
               favorites={bibleFavorites}
               customVerses={bibleCustomVerses}
-              defaultTranslation={userProfile?.defaultTranslation || 'RVR1909'}
+              defaultTranslation={userProfile?.defaultTranslation || 'RV1960'}
+              hasActiveSlide={Boolean(activePresentation && slides.length > 0)}
+              onInsertVerseIntoCurrentSlide={handleInsertVerseIntoCurrentSlide}
               onAddVerseToSlide={handleAddVerseToSlide}
               onQuickProjectVerse={handleQuickProjectVerse}
             />
@@ -1285,6 +1476,13 @@ export default function App() {
               user={user}
               initialSessionId={activeSession?.id || routeState.sessionParam}
               initialPin={activeSessionPin || routeState.pinParam}
+              presentations={presentations}
+              selectedPresentationId={selectedPresentationId}
+              localSlides={slides}
+              onSelectPresentation={setSelectedPresentationId}
+              onStartProjection={handleStartProjection}
+              onUpdateSlide={handleUpdateSlide}
+              onUpdatePresentation={handleUpdatePresentation}
             />
           )}
 
@@ -1308,7 +1506,7 @@ export default function App() {
                 window.history.pushState(
                   {},
                   '',
-                  `/remote?session=${encodeURIComponent(sid)}${pin ? `&pin=${encodeURIComponent(pin)}` : ''}`
+                  `/predicador?session=${encodeURIComponent(sid)}${pin ? `&pin=${encodeURIComponent(pin)}` : ''}`
                 );
               }}
               onDownloadOffline={handleDownloadOffline}
@@ -1431,31 +1629,33 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Fixed Bottom Thumb Navigation (<= 64px, 4 primary destinations) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-[#12161E]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-4 items-center">
-        {[
-          { id: 'home' as AppModule, label: 'Inicio', icon: Home },
-          { id: 'sermons' as AppModule, label: 'Prédicas', icon: Mic },
-          { id: 'editor' as AppModule, label: 'Editor', icon: Layers },
-          { id: 'remote' as AppModule, label: 'Remoto', icon: Smartphone },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeModule === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveModule(tab.id)}
-              className={`h-full flex flex-col items-center justify-center gap-1 ${
-                isActive ? 'text-[#E5C158]' : 'text-slate-400'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] font-medium">{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Fixed Bottom Thumb Navigation (hidden in Predicador mode so Prev/Next thumb bar owns the bottom zone cleanly) */}
+      {activeModule !== 'remote' && (
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-[#12161E]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-4 items-center">
+          {[
+            { id: 'home' as AppModule, label: 'Inicio', icon: Home },
+            { id: 'sermons' as AppModule, label: 'Prédicas', icon: Mic },
+            { id: 'editor' as AppModule, label: 'Editor', icon: Layers },
+            { id: 'remote' as AppModule, label: 'Predicador', icon: Smartphone },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeModule === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveModule(tab.id)}
+                className={`h-full flex flex-col items-center justify-center gap-1 ${
+                  isActive ? 'text-[#E5C158]' : 'text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-medium">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }

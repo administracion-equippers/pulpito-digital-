@@ -54,7 +54,7 @@ export const ProjectionManagerModule: React.FC<ProjectionManagerModuleProps> = (
     presentations.find((p) => p.id === selectedPresentationId) || presentations[0] || null;
 
   const remoteUrl = activeSession
-    ? `${window.location.origin}/remote?session=${encodeURIComponent(activeSession.id)}${
+    ? `${window.location.origin}/predicador?session=${encodeURIComponent(activeSession.id)}${
         activeSessionPin ? `&pin=${encodeURIComponent(activeSessionPin)}` : ''
       }`
     : '';
@@ -185,13 +185,24 @@ export const ProjectionManagerModule: React.FC<ProjectionManagerModuleProps> = (
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs font-mono-ui uppercase tracking-wider text-[#E5C158]">
-                  Sesión Activa en Tiempo Real
+                  Cabina del Predicador vs Pantalla Pública
                 </p>
                 <h2 className="font-display text-2xl font-semibold text-white mt-0.5">
-                  Conectar iPhone / Teléfono
+                  Conectar Teléfono / Televisor
                 </h2>
               </div>
               <Smartphone className="w-6 h-6 text-[#D4AF37]" />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <div className="p-2.5 rounded-xl bg-[#0B0D11] border border-white/10">
+                <p className="font-semibold text-white">Pantalla Pública (/display)</p>
+                <p className="text-slate-400 mt-0.5">Televisor o proyector. Solo muestra la diapositiva 16:9 limpia.</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[#0B0D11] border border-[#D4AF37]/30">
+                <p className="font-semibold text-[#E5C158]">Predicador (/predicador)</p>
+                <p className="text-slate-400 mt-0.5">Tu teléfono o tablet. Notas privadas, desarrollo y cambio de diapositivas.</p>
+              </div>
             </div>
 
             <div className="flex flex-col items-center bg-white p-5 rounded-2xl">
@@ -258,7 +269,7 @@ export const ProjectionManagerModule: React.FC<ProjectionManagerModuleProps> = (
                 onClick={() => onOpenRemoteView(activeSession.id, activeSessionPin)}
                 className="w-full min-h-[40px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200"
               >
-                Abrir vista Control Remoto aquí
+                Abrir ventana Predicador (/predicador) aquí
               </button>
             </div>
 
